@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'lib\wsl-path.ps1')
 
 $root = Split-Path -Parent $PSScriptRoot
 $backend = Join-Path $root 'backend'
@@ -8,27 +9,36 @@ $runtimeFile = Join-Path $runtimeDir 'wsl-demo-processes.json'
 $windowsRuntimeFile = Join-Path $runtimeDir 'demo-processes.json'
 $helperWindows = Join-Path $PSScriptRoot 'wsl\run_backend_and_collector.sh'
 $wsl = (Get-Command wsl.exe -ErrorAction Stop).Source
+$repoLinux = ConvertTo-WslPath $root
+$helperLinux = ConvertTo-WslPath $helperWindows
+if ([string]::IsNullOrWhiteSpace($repoLinux) -or -not $repoLinux.StartsWith('/mnt/')) {
+    throw 'Repository path conversion failed; expected a non-empty WSL path under /mnt/.'
+}
+if ([string]::IsNullOrWhiteSpace($helperLinux) -or -not $helperLinux.StartsWith('/mnt/')) {
+    throw 'WSL helper path conversion failed; expected a non-empty WSL path under /mnt/.'
+}
 
 if (Test-Path $runtimeFile) {
     throw 'A WSL demo process record already exists. Run scripts\stop_demo_wsl.ps1 first.'
 }
 
-$repoLinux = (& $wsl -d Ubuntu -- wslpath -a $root).Trim()
-if ($LASTEXITCODE -ne 0 -or -not $repoLinux) {
-    throw 'Could not resolve the repository path inside the Ubuntu WSL distribution.'
+try {
+    $rootCheck = Invoke-WslCommand -WslExecutable $wsl -Distro 'Ubuntu' -AsRoot `
+        -BashCommand 'exec id -u' -FailureMessage 'Ubuntu WSL root access failed'
 }
-$helperLinux = (& $wsl -d Ubuntu -- wslpath -a $helperWindows).Trim()
-if ($LASTEXITCODE -ne 0 -or -not $helperLinux) {
-    throw 'Could not resolve the WSL runner helper path.'
-}
-
-$rootCheck = & $wsl -d Ubuntu -u root -- id -u
-if ($LASTEXITCODE -ne 0 -or ($rootCheck | Out-String).Trim() -ne '0') {
+catch {
     throw 'Ubuntu WSL root access failed. No services were started.'
 }
+$rootUser = ($rootCheck.Output -join "`n").Trim()
+if ($rootUser -ne '0') {
+    throw 'Ubuntu WSL root check returned an unexpected result. No services were started.'
+}
 
-$preflight = @(& $wsl -d Ubuntu -- bash $helperLinux preflight $repoLinux)
-$preflightExit = $LASTEXITCODE
+$preflightResult = Invoke-WslHelper -WslExecutable $wsl -Distro 'Ubuntu' `
+    -HelperPath $helperLinux -Arguments @('preflight', $repoLinux) `
+    -AllowedExitCodes @(0, 20) -FailureMessage 'WSL preflight failed'
+$preflight = $preflightResult.Output
+$preflightExit = $preflightResult.ExitCode
 if ($preflightExit -eq 20) {
     $missingLine = $preflight | Where-Object { $_ -like 'MISSING_APT_PACKAGES=*' } | Select-Object -Last 1
     if (-not $missingLine) {
@@ -40,16 +50,18 @@ if ($preflightExit -eq 20) {
     if ($confirmation -cne 'YES') {
         throw 'WSL package installation was not approved. No package was installed.'
     }
-    & $wsl -d Ubuntu -u root -- apt-get update *> $null
-    if ($LASTEXITCODE -ne 0) {
-        throw 'Ubuntu apt metadata update failed; repository output was suppressed to protect configured credentials.'
-    }
-    & $wsl -d Ubuntu -u root -- apt-get install -y -- $packages *> $null
-    if ($LASTEXITCODE -ne 0) {
-        throw 'Ubuntu package installation failed; repository output was suppressed to protect configured credentials.'
-    }
-    $preflight = @(& $wsl -d Ubuntu -- bash $helperLinux preflight $repoLinux)
-    $preflightExit = $LASTEXITCODE
+    [void](Invoke-WslCommand -WslExecutable $wsl -Distro 'Ubuntu' -AsRoot `
+        -BashCommand 'exec apt-get update >/dev/null 2>&1' `
+        -FailureMessage 'Ubuntu apt metadata update failed; output was suppressed to protect configured credentials')
+    $packageArguments = ($packages | ForEach-Object { ConvertTo-BashLiteral $_ }) -join ' '
+    [void](Invoke-WslCommand -WslExecutable $wsl -Distro 'Ubuntu' -AsRoot `
+        -BashCommand "exec apt-get install -y -- $packageArguments >/dev/null 2>&1" `
+        -FailureMessage 'Ubuntu package installation failed; output was suppressed to protect configured credentials')
+    $preflightResult = Invoke-WslHelper -WslExecutable $wsl -Distro 'Ubuntu' `
+        -HelperPath $helperLinux -Arguments @('preflight', $repoLinux) `
+        -FailureMessage 'WSL preflight failed after package installation'
+    $preflight = $preflightResult.Output
+    $preflightExit = $preflightResult.ExitCode
 }
 if ($preflightExit -ne 0) {
     throw "WSL preflight failed. $($preflight -join ' ')"
@@ -145,28 +157,28 @@ function Start-ViteFrontend {
 }
 
 try {
-    $homeOutput = & $wsl -d Ubuntu -- bash $helperLinux home
-    if ($LASTEXITCODE -ne 0) {
-        throw 'Could not read the normal WSL user home.'
+    $homeResult = Invoke-WslHelper -WslExecutable $wsl -Distro 'Ubuntu' `
+        -HelperPath $helperLinux -Arguments @('home') `
+        -FailureMessage 'Could not read the normal WSL user home'
+    $record.WslHome = ($homeResult.Output -join "`n").Trim()
+    if ([string]::IsNullOrWhiteSpace($record.WslHome) -or -not $record.WslHome.StartsWith('/')) {
+        throw 'WSL returned an empty or invalid home path.'
     }
-    $record.WslHome = ($homeOutput | Out-String).Trim()
 
-    $backendOutput = & $wsl -d Ubuntu -- bash $helperLinux start-backend $repoLinux
-    if ($LASTEXITCODE -ne 0) {
-        throw "WSL backend startup failed. $($backendOutput -join ' ')"
-    }
-    $backendPidLine = $backendOutput | Where-Object { $_ -like 'BACKEND_PID=*' } | Select-Object -Last 1
+    $backendResult = Invoke-WslHelper -WslExecutable $wsl -Distro 'Ubuntu' `
+        -HelperPath $helperLinux -Arguments @('start-backend', $repoLinux) `
+        -FailureMessage 'WSL backend startup failed'
+    $backendPidLine = $backendResult.Output | Where-Object { $_ -like 'BACKEND_PID=*' } | Select-Object -Last 1
     if (-not $backendPidLine) {
         throw 'WSL backend did not return its process ID.'
     }
     $record.WslBackendPid = [int]$backendPidLine.Substring('BACKEND_PID='.Length)
     $record | ConvertTo-Json -Depth 4 | Set-Content -Path $runtimeFile -Encoding utf8
 
-    $collectorOutput = & $wsl -d Ubuntu -u root -- bash $helperLinux start-collector $repoLinux $record.WslHome
-    if ($LASTEXITCODE -ne 0) {
-        throw "WSL eBPF collector startup failed. $($collectorOutput -join ' ')"
-    }
-    $collectorPidLine = $collectorOutput | Where-Object { $_ -like 'COLLECTOR_PID=*' } | Select-Object -Last 1
+    $collectorResult = Invoke-WslHelper -WslExecutable $wsl -Distro 'Ubuntu' -AsRoot `
+        -HelperPath $helperLinux -Arguments @('start-collector', $repoLinux, $record.WslHome) `
+        -FailureMessage 'WSL eBPF collector startup failed'
+    $collectorPidLine = $collectorResult.Output | Where-Object { $_ -like 'COLLECTOR_PID=*' } | Select-Object -Last 1
     if (-not $collectorPidLine) {
         throw 'The WSL collector did not return its process ID.'
     }
@@ -193,8 +205,11 @@ try {
     if (-not $healthReady) {
         throw 'The WSL backend did not become reachable through Windows localhost forwarding.'
     }
-    $wslStatus = & $wsl -d Ubuntu -- bash $helperLinux status $record.WslHome
-    if ($LASTEXITCODE -ne 0 -or ($wslStatus -join ' ') -notmatch 'backend_RUNNING' -or ($wslStatus -join ' ') -notmatch 'collector_RUNNING' -or ($wslStatus -join ' ') -match 'UNTRACKED_') {
+    $statusResult = Invoke-WslHelper -WslExecutable $wsl -Distro 'Ubuntu' `
+        -HelperPath $helperLinux -Arguments @('status', $record.WslHome) `
+        -FailureMessage 'Could not verify WSL demo processes'
+    $wslStatus = $statusResult.Output -join ' '
+    if ($wslStatus -notmatch 'backend_RUNNING' -or $wslStatus -notmatch 'collector_RUNNING' -or $wslStatus -match 'UNTRACKED_') {
         throw 'The WSL backend or eBPF collector exited during startup. Check the ignored WSL demo logs.'
     }
 
@@ -210,13 +225,23 @@ catch {
             Stop-Process -Id $entry.Id -Force
         }
     }
-    & $wsl -d Ubuntu -u root -- bash $helperLinux stop-collector $record.WslHome | Out-Null
-    $collectorStopped = $LASTEXITCODE -eq 0
-    & $wsl -d Ubuntu -- bash $helperLinux stop-backend $record.WslHome | Out-Null
-    $backendStopped = $LASTEXITCODE -eq 0
-    $cleanupStatus = & $wsl -d Ubuntu -- bash $helperLinux status $record.WslHome
-    $cleanupClean = $LASTEXITCODE -eq 0 -and ($cleanupStatus -join ' ') -notmatch 'RUNNING|PRESENT'
-    if ($collectorStopped -and $backendStopped -and $cleanupClean -and (Test-Path $runtimeFile)) {
+    $cleanupClean = $false
+    try {
+        [void](Invoke-WslHelper -WslExecutable $wsl -Distro 'Ubuntu' -AsRoot `
+            -HelperPath $helperLinux -Arguments @('stop-collector', $record.WslHome) `
+            -FailureMessage 'Could not stop WSL collector during startup cleanup')
+        [void](Invoke-WslHelper -WslExecutable $wsl -Distro 'Ubuntu' `
+            -HelperPath $helperLinux -Arguments @('stop-backend', $record.WslHome) `
+            -FailureMessage 'Could not stop WSL backend during startup cleanup')
+        $cleanupStatus = Invoke-WslHelper -WslExecutable $wsl -Distro 'Ubuntu' `
+            -HelperPath $helperLinux -Arguments @('status', $record.WslHome) `
+            -FailureMessage 'Could not verify WSL startup cleanup'
+        $cleanupClean = ($cleanupStatus.Output -join ' ') -notmatch 'RUNNING|PRESENT'
+    }
+    catch {
+        Write-Warning 'WSL cleanup did not complete. The runtime record is retained so the stop script can retry.'
+    }
+    if ($cleanupClean -and (Test-Path $runtimeFile)) {
         Remove-Item -Path $runtimeFile
     }
     elseif (Test-Path $runtimeFile) {

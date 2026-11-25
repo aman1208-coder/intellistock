@@ -1,10 +1,15 @@
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'lib\wsl-path.ps1')
 
 $root = Split-Path -Parent $PSScriptRoot
 $runtimeDir = Join-Path $root '.devtunnels'
 $runtimeFile = Join-Path $runtimeDir 'wsl-demo-processes.json'
 $helperWindows = Join-Path $PSScriptRoot 'wsl\run_backend_and_collector.sh'
 $wsl = (Get-Command wsl.exe -ErrorAction Stop).Source
+$helperLinux = ConvertTo-WslPath $helperWindows
+if ([string]::IsNullOrWhiteSpace($helperLinux) -or -not $helperLinux.StartsWith('/mnt/')) {
+    throw 'WSL helper path conversion failed; expected a non-empty WSL path under /mnt/.'
+}
 
 function Get-ListeningPids {
     param([int]$Port)
@@ -21,20 +26,18 @@ if (-not (Test-Path $runtimeFile)) {
 }
 
 $record = Get-Content $runtimeFile -Raw | ConvertFrom-Json
-$helperLinux = (& $wsl -d $record.Distro -- wslpath -a $helperWindows).Trim()
-if ($LASTEXITCODE -ne 0 -or -not $helperLinux) {
-    throw 'Could not resolve the WSL stop helper.'
+if ([string]::IsNullOrWhiteSpace([string]$record.Distro) -or
+    [string]::IsNullOrWhiteSpace([string]$record.WslHome) -or
+    -not ([string]$record.WslHome).StartsWith('/')) {
+    throw 'The WSL runtime record has an empty or invalid distribution/home path.'
 }
 
-$errors = [System.Collections.Generic.List[string]]::new()
-$collectorStop = & $wsl -d $record.Distro -u root -- bash $helperLinux stop-collector $record.WslHome
-if ($LASTEXITCODE -ne 0) {
-    $errors.Add('Could not stop the recorded WSL collector.')
-}
-$backendStop = & $wsl -d $record.Distro -- bash $helperLinux stop-backend $record.WslHome
-if ($LASTEXITCODE -ne 0) {
-    $errors.Add('Could not stop the recorded WSL backend.')
-}
+[void](Invoke-WslHelper -WslExecutable $wsl -Distro $record.Distro -AsRoot `
+    -HelperPath $helperLinux -Arguments @('stop-collector', $record.WslHome) `
+    -FailureMessage 'Could not stop the recorded WSL collector')
+[void](Invoke-WslHelper -WslExecutable $wsl -Distro $record.Distro `
+    -HelperPath $helperLinux -Arguments @('stop-backend', $record.WslHome) `
+    -FailureMessage 'Could not stop the recorded WSL backend')
 
 foreach ($entry in @($record.Processes)) {
     $process = Get-Process -Id $entry.Id -ErrorAction SilentlyContinue
@@ -42,25 +45,22 @@ foreach ($entry in @($record.Processes)) {
         continue
     }
     if ($process.StartTime.ToUniversalTime().Ticks -ne [long]$entry.StartedAtTicks) {
-        $errors.Add("Skipped PID $($entry.Id) because it is no longer the recorded Vite process.")
-        continue
+        throw "Skipped PID $($entry.Id) because it is no longer the recorded Vite process."
     }
     Stop-Process -Id $entry.Id -Force
 }
 
-$wslStatus = & $wsl -d $record.Distro -- bash $helperLinux status $record.WslHome
-if ($LASTEXITCODE -ne 0 -or ($wslStatus -join ' ') -match 'RUNNING|PRESENT') {
-    $errors.Add('A WSL backend or collector process is still running.')
+$statusResult = Invoke-WslHelper -WslExecutable $wsl -Distro $record.Distro `
+    -HelperPath $helperLinux -Arguments @('status', $record.WslHome) `
+    -FailureMessage 'Could not verify that WSL processes stopped'
+if (($statusResult.Output -join ' ') -match 'RUNNING|PRESENT') {
+    throw 'A WSL backend or collector process is still running.'
 }
 
 foreach ($port in @(8000, 5173, 5174)) {
     if (@(Get-ListeningPids -Port $port).Count -gt 0) {
-        $errors.Add("Port $port remains occupied.")
+        throw "Port $port remains occupied."
     }
-}
-
-if ($errors.Count -gt 0) {
-    throw ($errors -join ' ')
 }
 
 Remove-Item -Path $runtimeFile
