@@ -3,6 +3,10 @@
 @tailwind utilities;
 
 :root {
+  --z-dashboard: 1;
+  --z-banner: 20;
+  --z-toast: 200;
+  --z-modal: 1000;
   font-family: Inter, 'Segoe UI', sans-serif;
   line-height: 1.5;
   font-weight: 400;
@@ -105,7 +109,7 @@ button {
 
 .dashboard-shell {
   position: relative;
-  z-index: 1;
+  z-index: var(--z-dashboard);
   width: min(1200px, calc(100% - 40px));
   margin: 32px auto;
   display: flex;
@@ -268,15 +272,21 @@ button {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 200;
+  z-index: var(--z-modal);
   display: grid;
   place-items: center;
-  background: rgba(4, 8, 18, 0.62);
-  backdrop-filter: blur(10px);
+  overflow-y: auto;
+  padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right))
+    max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+  background: rgba(4, 8, 18, 0.78);
+  backdrop-filter: blur(8px);
 }
 
 .modal-card {
-  width: min(680px, calc(100vw - 28px));
+  width: min(92vw, 520px);
+  max-width: 100%;
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
   background: rgba(12, 18, 28, 0.94);
   border: 1px solid rgba(186, 211, 255, 0.18);
   border-radius: 22px;
@@ -318,6 +328,71 @@ button {
   font-size: 0.8rem;
   letter-spacing: 0.06em;
   text-transform: uppercase;
+}
+
+.member-create-form,
+.member-credentials {
+  display: grid;
+  gap: 14px;
+}
+
+.member-create-form label,
+.member-credentials label {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  color: #cfe5ff;
+}
+
+.member-create-form input,
+.member-credentials input {
+  width: 100%;
+  min-width: 0;
+}
+
+.member-create-form .button-row,
+.member-credentials .button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.member-create-form .button-row > *,
+.member-credentials .button-row > * {
+  flex: 1 1 auto;
+}
+
+.member-credentials p {
+  margin: 0;
+}
+
+.member-security-warning {
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 204, 112, 0.28);
+  border-radius: 12px;
+  background: rgba(107, 73, 16, 0.2);
+}
+
+.member-role-badge {
+  width: fit-content;
+  padding: 5px 10px;
+  border: 1px solid rgba(110, 211, 180, 0.32);
+  border-radius: 999px;
+  color: #b9f5d5;
+  background: rgba(78, 214, 149, 0.1);
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.member-saved-checkbox {
+  display: flex !important;
+  align-items: flex-start;
+  gap: 10px !important;
+}
+
+.member-saved-checkbox input {
+  width: auto;
+  margin-top: 5px;
 }
 
 .field-grid .full-span {
@@ -448,11 +523,17 @@ select {
   position: fixed;
   top: 24px;
   right: 24px;
-  z-index: 200;
+  z-index: var(--z-toast);
   display: flex;
   flex-direction: column;
   gap: 10px;
   pointer-events: none;
+}
+
+.system-hud,
+.viva-demo-bar {
+  position: relative;
+  z-index: var(--z-banner);
 }
 
 .toast-item {
@@ -1061,6 +1142,15 @@ button.primary {
   .overview-grid,
   .resource-summary {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modal-backdrop,
+  .modal-card {
+    scroll-behavior: auto;
+    animation: none;
+    transition: none;
   }
 }
 

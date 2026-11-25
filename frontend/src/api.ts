@@ -17,6 +17,10 @@ export interface ManagedUser {
   created_at: string;
 }
 
+export interface MemberCreateResponse extends ManagedUser {
+  temporary_password?: string;
+}
+
 export interface Product {
   id: number;
   name: string;
@@ -280,11 +284,11 @@ export async function login(username: string, password: string): Promise<{ acces
   return payload;
 }
 
-export async function register(email: string, username: string, password: string): Promise<ManagedUser> {
-  return fetchJson<ManagedUser>('/api/auth/register', {
+export async function register(email: string, username: string, password?: string): Promise<MemberCreateResponse> {
+  return fetchJson<MemberCreateResponse>('/api/auth/register', {
     method: 'POST',
     headers: authHeaders(),
-    body: JSON.stringify({ email, username, password }),
+    body: JSON.stringify({ email, username, ...(password ? { password } : {}) }),
   });
 }
 

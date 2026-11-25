@@ -1,5 +1,6 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   adjustStock,
   createProduct,
@@ -46,6 +47,8 @@ export default function ProductsTable({
   const [isAdjusting, setIsAdjusting] = useState(false);
   const [search, setSearch] = useState('');
   const [warehouseFilter, setWarehouseFilter] = useState('all');
+  const modalRef = useRef<HTMLDivElement>(null);
+  const modalTriggerRef = useRef<HTMLElement | null>(null);
 
   const warehouseMap = useMemo(
     () => Object.fromEntries((warehouses || []).map((warehouse) => [warehouse.id, warehouse])),
@@ -60,6 +63,56 @@ export default function ProductsTable({
       return matchesSearch && matchesWarehouse;
     });
   }, [products, search, warehouseFilter]);
+
+  useEffect(() => {
+    if (!showAddModal && !showAdjustModal) return;
+
+    const bodyOverflow = document.body.style.overflow;
+    const appRoot = document.getElementById('root');
+    const wasInert = appRoot?.inert ?? false;
+    document.body.style.overflow = 'hidden';
+    if (appRoot && 'inert' in appRoot) appRoot.inert = true;
+    modalRef.current?.querySelector<HTMLElement>('input, select, button')?.focus();
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!modalRef.current) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setShowAddModal(false);
+        setShowAdjustModal(false);
+        return;
+      }
+      if (event.key !== 'Tab') return;
+
+      const focusable = Array.from(
+        modalRef.current.querySelectorAll<HTMLElement>(
+          'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((element) => element.getClientRects().length > 0);
+      if (focusable.length === 0) {
+        event.preventDefault();
+        modalRef.current.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && (document.activeElement === first || !modalRef.current.contains(document.activeElement))) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (document.activeElement === last || !modalRef.current.contains(document.activeElement))) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      document.body.style.overflow = bodyOverflow;
+      if (appRoot && 'inert' in appRoot) appRoot.inert = wasInert;
+      if (modalTriggerRef.current?.isConnected) modalTriggerRef.current.focus();
+    };
+  }, [showAddModal, showAdjustModal]);
 
   const viewInsights = async (productId: number) => {
     if (expandedId === productId && recommendations[productId]) {
@@ -185,7 +238,10 @@ export default function ProductsTable({
         {canManage ? <motion.button
           type="button"
           className="primary product-add-button"
-          onClick={() => setShowAddModal(true)}
+          onClick={(event) => {
+            modalTriggerRef.current = event.currentTarget;
+            setShowAddModal(true);
+          }}
           whileHover={{ scale: 1.025, rotateX: -2, rotateY: 3 }}
           transition={{ type: 'spring', stiffness: 400, damping: 20 }}
           style={{ perspective: 1000, transformStyle: 'preserve-3d' }}
@@ -254,7 +310,8 @@ export default function ProductsTable({
                             <button
                               type="button"
                               className="secondary-action"
-                              onClick={() => {
+                              onClick={(event) => {
+                                modalTriggerRef.current = event.currentTarget;
                                 setSelectedProduct(product);
                                 setShowAdjustModal(true);
                               }}
@@ -310,8 +367,9 @@ export default function ProductsTable({
         </table>
       </div>
 
-      <AnimatePresence>
-        {showAddModal ? (
+      {createPortal(
+        <AnimatePresence>
+          {showAddModal ? (
           <motion.div
             className="modal-backdrop"
             initial={{ opacity: 0 }}
@@ -320,7 +378,12 @@ export default function ProductsTable({
             onClick={() => setShowAddModal(false)}
           >
             <motion.div
+              ref={modalRef}
               className="modal-card"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="add-product-dialog-title"
+              tabIndex={-1}
               initial={{ opacity: 0, scale: 0.85, rotateX: 12 }}
               animate={{ opacity: 1, scale: 1, rotateX: 0 }}
               exit={{ opacity: 0, scale: 0.9, rotateX: 10 }}
@@ -331,7 +394,7 @@ export default function ProductsTable({
               <div className="modal-header">
                 <div>
                   <span className="eyebrow">New inventory item</span>
-                  <h3>Add product</h3>
+                  <h3 id="add-product-dialog-title">Add product</h3>
                 </div>
                 <button type="button" className="close-button" onClick={() => setShowAddModal(false)}>
                   ✕
@@ -387,11 +450,14 @@ export default function ProductsTable({
               </form>
             </motion.div>
           </motion.div>
-        ) : null}
-      </AnimatePresence>
+          ) : null}
+        </AnimatePresence>,
+        document.body,
+      )}
 
-      <AnimatePresence>
-        {showAdjustModal && selectedProduct ? (
+      {createPortal(
+        <AnimatePresence>
+          {showAdjustModal && selectedProduct ? (
           <motion.div
             className="modal-backdrop"
             initial={{ opacity: 0 }}
@@ -400,7 +466,12 @@ export default function ProductsTable({
             onClick={() => setShowAdjustModal(false)}
           >
             <motion.div
+              ref={modalRef}
               className="modal-card"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="adjust-product-dialog-title"
+              tabIndex={-1}
               initial={{ opacity: 0, scale: 0.9, y: 8 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.94, y: 8 }}
@@ -410,7 +481,7 @@ export default function ProductsTable({
               <div className="modal-header">
                 <div>
                   <span className="eyebrow">Stock control</span>
-                  <h3>⚡ Adjust Stock</h3>
+                  <h3 id="adjust-product-dialog-title">⚡ Adjust Stock</h3>
                 </div>
                 <button type="button" className="close-button" onClick={() => setShowAdjustModal(false)}>
                   ✕
@@ -463,8 +534,10 @@ export default function ProductsTable({
               </form>
             </motion.div>
           </motion.div>
-        ) : null}
-      </AnimatePresence>
+          ) : null}
+        </AnimatePresence>,
+        document.body,
+      )}
     </section>
   );
 }

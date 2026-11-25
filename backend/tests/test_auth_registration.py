@@ -137,7 +137,36 @@ class RegistrationAuthorizationTests(unittest.TestCase):
         self.assertNotIn("a-strong-test-password", "\n".join(audit.output))
         self.assertNotIn("hashed_password", response.json())
         self.assertNotIn("password", response.json())
+        self.assertNotIn("temporary_password", response.json())
         self.assertIn("created_at", response.json())
+
+    def test_server_generated_create_password_is_returned_once(self) -> None:
+        payload = self.payload()
+        payload.pop("password")
+        with self.assertLogs("app.api.auth", level="INFO") as audit:
+            response = self.client.post(
+                "/api/auth/register",
+                json=payload,
+                headers=self.headers(self.admin_token),
+            )
+
+        self.assertEqual(response.status_code, 201)
+        temporary_password = response.json().get("temporary_password")
+        self.assertIsInstance(temporary_password, str)
+        self.assertGreaterEqual(len(temporary_password), 12)
+        self.assertNotIn(temporary_password, "\n".join(audit.output))
+        login = self.client.post(
+            "/api/auth/login",
+            json={"username": "new-user", "password": temporary_password},
+        )
+        self.assertEqual(login.status_code, 200)
+        listed = self.client.get(
+            "/api/users",
+            headers=self.headers(self.admin_token),
+        )
+        account = next(item for item in listed.json() if item["username"] == "new-user")
+        self.assertNotIn("temporary_password", account)
+        self.assertNotIn("hashed_password", account)
 
     def test_staff_and_manager_cannot_create_accounts(self) -> None:
         for token in (self.staff_token, self.manager_token):

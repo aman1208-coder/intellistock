@@ -11,7 +11,7 @@ class UserCreate(BaseModel):
 
     email: str = Field(max_length=255)
     username: str = Field(min_length=3, max_length=32, pattern=r"^[A-Za-z0-9._-]+$")
-    password: str = Field(max_length=72)
+    password: str | None = Field(default=None, max_length=72)
 
     @field_validator("email")
     @classmethod
@@ -23,7 +23,9 @@ class UserCreate(BaseModel):
 
     @field_validator("password")
     @classmethod
-    def limit_password_bytes(cls, value: str) -> str:
+    def limit_password_bytes(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         if len(value) < 12:
             raise ValueError("Password must be at least 12 characters.")
         if len(value.encode("utf-8")) > 72:
@@ -56,6 +58,10 @@ class UserRead(BaseModel):
 
 class UserAdminRead(UserRead):
     pass
+
+
+class UserCreateResponse(UserRead):
+    temporary_password: str | None = None
 
 
 class PasswordResetResponse(BaseModel):

@@ -1,4 +1,5 @@
 import logging
+import secrets
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -9,19 +10,24 @@ from sqlalchemy.orm import Session
 from app.core.security import create_access_token, get_current_user, get_password_hash, require_role, verify_password
 from app.db.session import get_db
 from app.models import User, UserRole
-from app.schemas.user import LoginRequest, TokenResponse, UserCreate, UserRead
+from app.schemas.user import LoginRequest, TokenResponse, UserCreate, UserCreateResponse
 
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 logger = logging.getLogger(__name__)
 
 
-@router.post("/register", response_model=UserRead, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/register",
+    response_model=UserCreateResponse,
+    response_model_exclude_none=True,
+    status_code=status.HTTP_201_CREATED,
+)
 def register(
     payload: UserCreate,
     db: Session = Depends(get_db),
     creator: User = Depends(require_role(["ADMIN"])),
-) -> User:
+) -> UserCreateResponse:
     existing_user = (
         db.query(User)
         .filter(or_(User.email == payload.email, User.username == payload.username))
@@ -30,10 +36,16 @@ def register(
     if existing_user is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email or username is already registered")
 
+    if payload.password is None:
+        temporary_password = secrets.token_urlsafe(24)
+        password = temporary_password
+    else:
+        temporary_password = None
+        password = payload.password
     user = User(
         email=payload.email,
         username=payload.username,
-        hashed_password=get_password_hash(payload.password),
+        hashed_password=get_password_hash(password),
         role=UserRole.STAFF,
         is_active=True,
     )
@@ -53,7 +65,10 @@ def register(
         user.id,
         datetime.now(timezone.utc).isoformat(),
     )
-    return user
+    response = UserCreateResponse.model_validate(user)
+    if temporary_password is not None:
+        response = response.model_copy(update={"temporary_password": temporary_password})
+    return response
 
 
 @router.post("/login", response_model=TokenResponse)

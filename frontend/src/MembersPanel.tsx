@@ -1,6 +1,7 @@
-import { AnimatePresence, motion } from 'framer-motion';
-import { useEffect, useState } from 'react';
+import { motion, useReducedMotion } from 'framer-motion';
+import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ApiError,
   listManagedUsers,
@@ -9,6 +10,7 @@ import {
   setManagedUserActive,
   type ManagedUser,
 } from './api';
+import { getMemberLoginLink, isHttpUrl } from './utils/memberLink';
 
 type MemberForm = {
   username: string;
@@ -18,8 +20,8 @@ type MemberForm = {
 
 type OneTimeCredential = {
   username: string;
-  email: string;
   password: string;
+  loginLink: string;
 };
 
 const EMPTY_FORM: MemberForm = { username: '', email: '', password: '' };
@@ -72,6 +74,7 @@ function explainError(error: unknown): string {
 }
 
 export default function MembersPanel({ currentUsername }: { currentUsername: string }) {
+  const reduceMotion = Boolean(useReducedMotion());
   const [members, setMembers] = useState<ManagedUser[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyUserId, setBusyUserId] = useState<number | null>(null);
@@ -81,6 +84,14 @@ export default function MembersPanel({ currentUsername }: { currentUsername: str
   const [showPassword, setShowPassword] = useState(false);
   const [oneTimeCredential, setOneTimeCredential] = useState<OneTimeCredential | null>(null);
   const [copyMessage, setCopyMessage] = useState('');
+  const [credentialsSaved, setCredentialsSaved] = useState(false);
+  const [showTemporaryPassword, setShowTemporaryPassword] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const createButtonRef = useRef<HTMLButtonElement>(null);
+  const usernameInputRef = useRef<HTMLInputElement>(null);
+  const loginLinkInputRef = useRef<HTMLInputElement>(null);
+  const modalRef = useRef<HTMLDivElement>(null);
+  const attemptCloseRef = useRef<() => void>(() => undefined);
 
   useEffect(() => {
     let active = true;
@@ -104,24 +115,102 @@ export default function MembersPanel({ currentUsername }: { currentUsername: str
     setForm(EMPTY_FORM);
     setShowPassword(false);
     setOneTimeCredential(null);
+    setCredentialsSaved(false);
     setCopyMessage('');
     setError('');
   };
+  const attemptClose = () => {
+    if (oneTimeCredential && !credentialsSaved) {
+      if (!window.confirm('These credentials have not been marked as saved. Close and discard them anyway?')) {
+        return;
+      }
+    } else if (!oneTimeCredential && (form.username || form.email || form.password)) {
+      if (!window.confirm('Discard the member details you entered?')) {
+        return;
+      }
+    }
+    closeDialog();
+  };
+  attemptCloseRef.current = attemptClose;
+
+  useEffect(() => {
+    if (!dialogOpen) return;
+
+    const bodyOverflow = document.body.style.overflow;
+    const appRoot = document.getElementById('root');
+    const wasInert = appRoot?.inert ?? false;
+    document.body.style.overflow = 'hidden';
+    if (appRoot && 'inert' in appRoot) appRoot.inert = true;
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        attemptCloseRef.current();
+        return;
+      }
+      if (event.key !== 'Tab' || !modalRef.current) return;
+
+      const focusable = Array.from(
+        modalRef.current.querySelectorAll<HTMLElement>(
+          'a[href], button:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((element) => element.getClientRects().length > 0);
+      if (focusable.length === 0) {
+        event.preventDefault();
+        modalRef.current.focus();
+        return;
+      }
+
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && (document.activeElement === first || !modalRef.current.contains(document.activeElement))) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (document.activeElement === last || !modalRef.current.contains(document.activeElement))) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      document.body.style.overflow = bodyOverflow;
+      if (appRoot && 'inert' in appRoot) appRoot.inert = wasInert;
+      if (createButtonRef.current?.isConnected) createButtonRef.current.focus();
+    };
+  }, [dialogOpen]);
+
+  useEffect(() => {
+    if (!dialogOpen) return;
+    (oneTimeCredential ? loginLinkInputRef.current : usernameInputRef.current)?.focus();
+  }, [dialogOpen, Boolean(oneTimeCredential)]);
 
   const createMember = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setError('');
+    if (!/^[A-Za-z0-9._-]+$/.test(form.username)) {
+      setError('Username may contain letters, digits, dots, underscores, and hyphens only.');
+      return;
+    }
+    setSubmitting(true);
     try {
-      const created = await register(form.email, form.username, form.password);
+      const enteredPassword = form.password;
+      const created = await register(form.email, form.username, enteredPassword);
       setMembers((current) => [...current, created].sort((a, b) => a.id - b.id));
       setOneTimeCredential({
         username: created.username,
-        email: created.email,
-        password: form.password,
+        password: created.temporary_password ?? enteredPassword,
+        loginLink: getMemberLoginLink(),
       });
+      setCredentialsSaved(false);
+      setShowTemporaryPassword(false);
+      setCopyMessage('');
       setForm(EMPTY_FORM);
     } catch (requestError) {
       setError(explainError(requestError));
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -148,9 +237,11 @@ export default function MembersPanel({ currentUsername }: { currentUsername: str
       setCopyMessage('');
       setOneTimeCredential({
         username: member.username,
-        email: member.email,
         password: result.temporary_password,
+        loginLink: getMemberLoginLink(),
       });
+      setCredentialsSaved(false);
+      setShowTemporaryPassword(false);
       setDialogOpen(true);
     } catch (requestError) {
       setError(explainError(requestError));
@@ -159,15 +250,38 @@ export default function MembersPanel({ currentUsername }: { currentUsername: str
     }
   };
 
-  const copyTemporaryPassword = async () => {
-    if (!oneTimeCredential) return;
+  const copyValue = async (value: string, label: string) => {
     try {
-      await navigator.clipboard.writeText(oneTimeCredential.password);
-      setCopyMessage('Temporary password copied.');
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard API unavailable');
+      await navigator.clipboard.writeText(value);
     } catch {
-      setCopyMessage('Clipboard unavailable. Select and copy the password manually.');
+      const fallback = document.createElement('textarea');
+      let copied = false;
+      try {
+        fallback.value = value;
+        fallback.setAttribute('readonly', '');
+        fallback.style.position = 'fixed';
+        fallback.style.opacity = '0';
+        document.body.appendChild(fallback);
+        fallback.select();
+        copied = document.execCommand('copy');
+      } catch {
+        copied = false;
+      } finally {
+        fallback.remove();
+      }
+      if (!copied) {
+        setCopyMessage('Clipboard unavailable. Select and copy the value manually.');
+        return;
+      }
     }
+    setCopyMessage(`${label} copied.`);
   };
+
+  const loginLinkValid = oneTimeCredential ? isHttpUrl(oneTimeCredential.loginLink) : false;
+  const inviteMessage = oneTimeCredential
+    ? `IntelliStock access\nLogin: ${oneTimeCredential.loginLink}\nUsername: ${oneTimeCredential.username}\nTemporary password: ${oneTimeCredential.password}\nPlease change your password after your first login.`
+    : '';
 
   return (
     <motion.section
@@ -182,7 +296,18 @@ export default function MembersPanel({ currentUsername }: { currentUsername: str
           <span className="eyebrow">Account administration</span>
           <h2>Members</h2>
         </div>
-        <button type="button" className="primary" onClick={() => { setError(''); setDialogOpen(true); }}>
+        <button
+          ref={createButtonRef}
+          type="button"
+          className="primary"
+          onClick={() => {
+            setError('');
+            setForm(EMPTY_FORM);
+            setOneTimeCredential(null);
+            setCredentialsSaved(false);
+            setDialogOpen(true);
+          }}
+        >
           Create member
         </button>
       </div>
@@ -232,47 +357,107 @@ export default function MembersPanel({ currentUsername }: { currentUsername: str
         </div>
       ) : null}
 
-      <AnimatePresence>
-        {dialogOpen ? (
+      {dialogOpen ? createPortal(
+        <motion.div
+          className="modal-backdrop"
+          initial={reduceMotion ? false : { opacity: 0 }}
+          animate={{ opacity: 1 }}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) attemptCloseRef.current();
+          }}
+        >
           <motion.div
-            className="modal-backdrop"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={(event) => {
-              if (event.target === event.currentTarget) closeDialog();
-            }}
+            ref={modalRef}
+            className="modal-card"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="member-dialog-title"
+            tabIndex={-1}
+            initial={reduceMotion ? false : { scale: 0.98 }}
+            animate={{ scale: 1 }}
+            onClick={(event) => event.stopPropagation()}
           >
-            <motion.div
-              className="modal-card"
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="member-dialog-title"
-              initial={{ opacity: 0, scale: 0.92 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              onClick={(event) => event.stopPropagation()}
-            >
               <div className="modal-header">
                 <div>
                   <span className="eyebrow">Administrator only</span>
-                  <h3 id="member-dialog-title">{oneTimeCredential ? 'One-time credentials' : 'Create member account'}</h3>
+                  <h3 id="member-dialog-title">{oneTimeCredential ? 'Member access ready' : 'Create member account'}</h3>
                 </div>
-                <button type="button" aria-label="Close dialog" onClick={closeDialog}>Close</button>
+                <button
+                  type="button"
+                  aria-label="Close dialog"
+                  disabled={Boolean(oneTimeCredential) && !credentialsSaved}
+                  onClick={oneTimeCredential ? closeDialog : attemptClose}
+                >
+                  Close
+                </button>
               </div>
 
               {error ? <p className="api-error-inline" role="alert">{error}</p> : null}
               {oneTimeCredential ? (
                 <div className="member-credentials">
-                  <p role="alert">Save these credentials now. The password will not be shown again after you close this dialog.</p>
+                  <p className="member-security-warning" role="alert">
+                    This password is shown only once. Share it privately (not in a public chat or screenshot).
+                  </p>
+                  <label>
+                    Member login link
+                    <input
+                      ref={loginLinkInputRef}
+                      type="url"
+                      value={oneTimeCredential.loginLink}
+                      aria-invalid={!loginLinkValid}
+                      onChange={(event) => setOneTimeCredential((current) => current
+                        ? { ...current, loginLink: event.target.value }
+                        : current)}
+                    />
+                  </label>
+                  {!loginLinkValid ? <p className="api-error-inline" role="alert">Enter a valid http(s) login link.</p> : null}
+                  <div className="button-row">
+                    <button type="button" disabled={!loginLinkValid} onClick={() => void copyValue(oneTimeCredential.loginLink, 'Login link')}>
+                      Copy link
+                    </button>
+                    <a
+                      className="primary"
+                      href={loginLinkValid ? oneTimeCredential.loginLink : undefined}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-disabled={!loginLinkValid}
+                      onClick={(event) => { if (!loginLinkValid) event.preventDefault(); }}
+                    >
+                      Open in new tab
+                    </a>
+                  </div>
                   <p><strong>Username:</strong> {oneTimeCredential.username}</p>
-                  <p><strong>Email:</strong> {oneTimeCredential.email}</p>
+                  <button type="button" onClick={() => void copyValue(oneTimeCredential.username, 'Username')}>
+                    Copy username
+                  </button>
                   <label>
                     Temporary password
-                    <input type="text" readOnly value={oneTimeCredential.password} />
+                    <input type={showTemporaryPassword ? 'text' : 'password'} readOnly value={oneTimeCredential.password} />
                   </label>
-                  <button type="button" onClick={() => void copyTemporaryPassword()}>Copy password</button>
+                  <div className="button-row">
+                    <button type="button" onClick={() => setShowTemporaryPassword((visible) => !visible)}>
+                      {showTemporaryPassword ? 'Hide password' : 'Show password'}
+                    </button>
+                    <button type="button" onClick={() => void copyValue(oneTimeCredential.password, 'Password')}>
+                      Copy password
+                    </button>
+                    <button type="button" onClick={() => void copyValue(inviteMessage, 'Invite message')}>
+                      Copy invite message
+                    </button>
+                  </div>
+                  <span className="member-role-badge">Member (STAFF)</span>
                   {copyMessage ? <p role="status">{copyMessage}</p> : null}
+                  <label className="member-saved-checkbox">
+                    <input
+                      type="checkbox"
+                      checked={credentialsSaved}
+                      onChange={(event) => setCredentialsSaved(event.target.checked)}
+                    />
+                    I have saved these credentials
+                  </label>
+                  <button type="button" className="primary" disabled={!credentialsSaved} onClick={closeDialog}>
+                    Close
+                  </button>
                 </div>
               ) : (
                 <form className="member-create-form" onSubmit={(event) => void createMember(event)}>
@@ -282,8 +467,8 @@ export default function MembersPanel({ currentUsername }: { currentUsername: str
                       autoComplete="off"
                       minLength={3}
                       maxLength={32}
-                      pattern="[A-Za-z0-9._-]+"
                       value={form.username}
+                      ref={usernameInputRef}
                       onChange={(event) => setForm((current) => ({ ...current, username: event.target.value }))}
                       required
                     />
@@ -321,14 +506,16 @@ export default function MembersPanel({ currentUsername }: { currentUsername: str
                     >
                       Generate strong password
                     </button>
-                    <button type="submit" className="primary">Create member</button>
+                    <button type="submit" className="primary" disabled={submitting}>
+                      {submitting ? 'Creating member…' : 'Create member'}
+                    </button>
                   </div>
                 </form>
               )}
-            </motion.div>
           </motion.div>
-        ) : null}
-      </AnimatePresence>
+        </motion.div>,
+        document.body,
+      ) : null}
     </motion.section>
   );
 }

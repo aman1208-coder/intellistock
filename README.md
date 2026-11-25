@@ -115,9 +115,25 @@ Members panel to create STAFF accounts, activate or deactivate them, or issue
 a password reset. New accounts require a username (3–32 letters, digits, dots,
 underscores, or hyphens), a valid email address, and a password of at least 12
 characters. Account creation always assigns the STAFF role; role values in the
-request are rejected. A reset password is shown once, so copy it before closing
-the dialog. `ALLOW_PUBLIC_REGISTRATION` defaults to `false`; even if set to
-`true`, it does not permit anonymous registration.
+request are rejected. After creation or password reset, the admin sees a
+"Member access ready" dialog with the member login link and one-time
+credentials. Copy and share these privately, then confirm they are saved before
+closing; passwords are not stored in the Members table, logs, or URLs. A
+server-generated password is returned only in that one create response when no
+password was submitted, or in the one-time reset response.
+
+The login link is derived from the current host (local port 5173 maps to 5174;
+dev-tunnel 5173 hosts map to their 5174 counterpart). Set
+`VITE_MEMBER_LOGIN_URL` in the untracked `frontend/.env` to override it. Private
+VS Code dev tunnels open only for the signed-in tunnel owner; the recipient
+must have access to the tunnel to use the invite link. `ALLOW_PUBLIC_REGISTRATION`
+defaults to `false`; even if set to `true`, it does not permit anonymous
+registration. The app does not currently enforce a first-login password change.
+
+There is no frontend unit-test runner configured. Manually check the link helper
+with local `5173`, a dev-tunnel `-5173.` hostname, a configured override, and an
+unmatched origin; ensure generated URLs contain no credentials or query/hash.
+Check the dialog at 360px, 768px, and 1440px widths.
 
 The SQLite safe sale path uses an atomic conditional stock update, so concurrent safe sales preserve inventory correctly. SQLite does not support row-level `SELECT ... FOR UPDATE`; the row-locking comparison and the deliberately racy unsafe lost-update demonstration are meaningful only with PostgreSQL. Use Option B for that concurrency demo.
 
