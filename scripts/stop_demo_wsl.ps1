@@ -49,8 +49,8 @@ foreach ($entry in @($record.Processes)) {
 }
 
 $wslStatus = & $wsl -d $record.Distro -- bash $helperLinux status $record.WslHome
-if ($LASTEXITCODE -ne 0 -or ($wslStatus -join ' ') -match 'RUNNING') {
-    $errors.Add('A recorded WSL backend or collector process is still running.')
+if ($LASTEXITCODE -ne 0 -or ($wslStatus -join ' ') -match 'RUNNING|PRESENT') {
+    $errors.Add('A WSL backend or collector process is still running.')
 }
 
 foreach ($port in @(8000, 5173, 5174)) {

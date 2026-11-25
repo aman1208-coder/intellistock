@@ -29,20 +29,31 @@ optional WSL backend and collector, while keeping both Vite frontends on Windows
 ```
 
 The runner expects the Ubuntu WSL2 distro, a BPF-capable Microsoft WSL kernel,
-matching kernel headers and BCC packages. It stores its Python venv, SQLite
-database, generated environment (mode 600), and harmless fixture under the WSL
-user's home; FastAPI runs as that normal user and only the BCC collector runs as
-root. The runner requests confirmation before installing any missing apt
-packages. Windows localhost forwarding carries health checks to WSL, while the
-two Vite servers stay on ports 5173/5174 and continue using their existing
-`127.0.0.1:8000` proxy. Port 8000 does not need a public tunnel.
+matching kernel headers and BCC packages. It creates the venv at
+`~/.venvs/intellistock-demo`, uses SQLite at `~/intellistock-demo.db`, writes
+the mode-600 environment to `~/.intellistock-ebpf-demo.env`, and creates the
+harmless fixture at `~/.intellistock_test_sensitive`. Existing environment
+secrets are reused; missing values are generated with Python's `secrets`
+module and are never printed. FastAPI runs as the normal WSL user and only the
+BCC collector runs as root. Missing apt packages are named and require
+confirmation before installation. Stop the Windows demo with
+`.\stop_demo.ps1` before starting this runner; it will refuse to stop an
+unrecorded process.
 
-The previous WSL2 smoke check documented above verified syscall counts,
+WSL2 localhost forwarding exposes the WSL backend at
+`http://127.0.0.1:8000` on Windows. The runner starts the two Vite instances
+with `npm run dev:admin` and `npm run dev:member` on ports 5173/5174; both use
+the existing local API proxy to port 8000. Port 8000 does not need a public
+tunnel. The start script prints only local URLs and the ignored credentials
+file path after the health check succeeds.
+
+The historical WSL2 smoke check documented below verified syscall counts,
 scheduler run-queue latency, TCP retransmit counting, openat sensitive-path
-classification, and process-exec/child tracking. Probe status now reports
-loaded or failed tracepoints with a reason; a failed feature group does not
-prevent other groups from running. A zero retransmit count is a real sample;
-an unavailable probe is represented as null and shown as unavailable. Use
+classification, and process-exec/child tracking. It is not evidence that the
+current machine's WSL runner is active. Probe status reports loaded or failed
+tracepoints with a reason; a failed feature group does not prevent other
+groups from running. A zero retransmit count is a real sample; an unavailable
+probe is represented as null and shown as unavailable. Use
 `bash scripts/wsl/trigger_demo_events.sh` to open only the harmless WSL fixture
 and spawn one child process. The fixture path is never included in event
 details.

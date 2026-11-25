@@ -59,7 +59,7 @@ $viteCli = Join-Path $frontend 'node_modules\vite\bin\vite.js'
 if (-not (Test-Path $viteCli)) {
     throw 'Frontend dependencies are missing; run npm install in frontend first.'
 }
-$node = (Get-Command node.exe -ErrorAction Stop).Source
+$npm = (Get-Command npm.cmd -ErrorAction Stop).Source
 
 function Get-ListeningPids {
     param([int]$Port)
@@ -81,15 +81,7 @@ if ($occupiedFrontendPorts.Count -gt 0) {
 }
 
 if (Test-Path $windowsRuntimeFile) {
-    $windowsRecords = @(Get-Content $windowsRuntimeFile -Raw | ConvertFrom-Json)
-    $backendRecord = $windowsRecords | Where-Object { $_.Name -eq 'backend' } | Select-Object -First 1
-    if ($backendRecord) {
-        $process = Get-Process -Id $backendRecord.Id -ErrorAction SilentlyContinue
-        if ($process -and $process.StartTime.ToUniversalTime().Ticks -eq [long]$backendRecord.StartedAtTicks) {
-            Stop-Process -Id $backendRecord.Id -Force
-            Start-Sleep -Milliseconds 500
-        }
-    }
+    throw 'The Windows demo process record exists. Run .\stop_demo.ps1 first; this script will not stop Windows demo processes.'
 }
 
 $backendOwners = @(Get-ListeningPids -Port 8000)
@@ -108,6 +100,49 @@ $record = [ordered]@{
     Processes = @()
 }
 $record | ConvertTo-Json -Depth 4 | Set-Content -Path $runtimeFile -Encoding utf8
+
+function Add-StartedProcessRecord {
+    param([string]$Name, [int]$Id)
+    $process = Get-Process -Id $Id -ErrorAction Stop
+    $started.Add([pscustomobject]@{
+        Name = $Name
+        Id = $Id
+        StartedAtTicks = $process.StartTime.ToUniversalTime().Ticks
+    })
+    $record.Processes = @($started)
+    $record | ConvertTo-Json -Depth 4 | Set-Content -Path $runtimeFile -Encoding utf8
+}
+
+function Start-ViteFrontend {
+    param([string]$Name, [string]$NpmScript, [int]$Port)
+
+    $stdout = Join-Path $runtimeDir "wsl-$Name.out.log"
+    $stderr = Join-Path $runtimeDir "wsl-$Name.err.log"
+    $arguments = @('/d', '/s', '/c', "`"`"$npm`" run $NpmScript`"")
+    $shell = Start-Process -FilePath $env:ComSpec -ArgumentList $arguments -WorkingDirectory $frontend -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+    Start-Sleep -Milliseconds 400
+    if ($shell.HasExited) {
+        throw "npm run $NpmScript exited during startup. Check its local log in .devtunnels."
+    }
+    Add-StartedProcessRecord -Name "$Name-npm" -Id $shell.Id
+
+    $deadline = (Get-Date).AddSeconds(30)
+    $listenerPids = @()
+    while ((Get-Date) -lt $deadline) {
+        $listenerPids = @(Get-ListeningPids -Port $Port)
+        if ($listenerPids.Count -gt 0) {
+            break
+        }
+        if ($shell.HasExited) {
+            throw "npm run $NpmScript exited before port $Port opened."
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    if ($listenerPids.Count -ne 1) {
+        throw "Expected one listener for $NpmScript on port $Port; found $($listenerPids.Count)."
+    }
+    Add-StartedProcessRecord -Name "$Name-vite" -Id $listenerPids[0]
+}
 
 try {
     $homeOutput = & $wsl -d Ubuntu -- bash $helperLinux home
@@ -138,25 +173,8 @@ try {
     $record.WslCollectorPid = [int]$collectorPidLine.Substring('COLLECTOR_PID='.Length)
     $record | ConvertTo-Json -Depth 4 | Set-Content -Path $runtimeFile -Encoding utf8
 
-    foreach ($entry in @(
-        @{ Name = 'admin'; Port = 5173 },
-        @{ Name = 'member'; Port = 5174 }
-    )) {
-        $stdout = Join-Path $runtimeDir "wsl-$($entry.Name).out.log"
-        $stderr = Join-Path $runtimeDir "wsl-$($entry.Name).err.log"
-        $process = Start-Process -FilePath $node -ArgumentList @("`"$viteCli`"", '--host', '0.0.0.0', '--port', [string]$entry.Port) -WorkingDirectory $frontend -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
-        Start-Sleep -Milliseconds 250
-        if ($process.HasExited) {
-            throw "$($entry.Name) Vite server exited during startup. Check its local log in .devtunnels."
-        }
-        $started.Add([pscustomobject]@{
-            Name = $entry.Name
-            Id = $process.Id
-            StartedAtTicks = $process.StartTime.ToUniversalTime().Ticks
-        })
-        $record.Processes = @($started)
-        $record | ConvertTo-Json -Depth 4 | Set-Content -Path $runtimeFile -Encoding utf8
-    }
+    Start-ViteFrontend -Name 'admin' -NpmScript 'dev:admin' -Port 5173
+    Start-ViteFrontend -Name 'member' -NpmScript 'dev:member' -Port 5174
 
     $deadline = (Get-Date).AddSeconds(60)
     $healthReady = $false
@@ -176,7 +194,7 @@ try {
         throw 'The WSL backend did not become reachable through Windows localhost forwarding.'
     }
     $wslStatus = & $wsl -d Ubuntu -- bash $helperLinux status $record.WslHome
-    if ($LASTEXITCODE -ne 0 -or ($wslStatus -join ' ') -notmatch 'backend_RUNNING' -or ($wslStatus -join ' ') -notmatch 'collector_RUNNING') {
+    if ($LASTEXITCODE -ne 0 -or ($wslStatus -join ' ') -notmatch 'backend_RUNNING' -or ($wslStatus -join ' ') -notmatch 'collector_RUNNING' -or ($wslStatus -join ' ') -match 'UNTRACKED_') {
         throw 'The WSL backend or eBPF collector exited during startup. Check the ignored WSL demo logs.'
     }
 
@@ -197,7 +215,7 @@ catch {
     & $wsl -d Ubuntu -- bash $helperLinux stop-backend $record.WslHome | Out-Null
     $backendStopped = $LASTEXITCODE -eq 0
     $cleanupStatus = & $wsl -d Ubuntu -- bash $helperLinux status $record.WslHome
-    $cleanupClean = $LASTEXITCODE -eq 0 -and ($cleanupStatus -join ' ') -notmatch 'RUNNING'
+    $cleanupClean = $LASTEXITCODE -eq 0 -and ($cleanupStatus -join ' ') -notmatch 'RUNNING|PRESENT'
     if ($collectorStopped -and $backendStopped -and $cleanupClean -and (Test-Path $runtimeFile)) {
         Remove-Item -Path $runtimeFile
     }

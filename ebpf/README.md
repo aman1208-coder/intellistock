@@ -62,14 +62,19 @@ and their VS Code tunnel ports remain on Windows:
 .\scripts\stop_demo_wsl.ps1
 ```
 
-The runner uses the `Ubuntu` WSL2 distribution, the WSL localhost-forwarding
-bridge for Windows health checks, and Windows Vite servers on ports 5173 and
-5174. It creates a venv and SQLite database under the normal WSL user's home,
-uses Ubuntu's `/usr/bin/python3` and `python3-bpfcc` for BCC, and starts only the
-collector as root. If Ubuntu apt packages are missing, the runner lists their
-exact names and requires confirmation before installing any. Do not separately
-forward port 8000 publicly; the frontend requests use Vite's Windows-side API
-proxy.
+The runner uses the `Ubuntu` WSL2 distribution and keeps the backend on
+`0.0.0.0:8000` inside WSL. WSL2 localhost forwarding makes that service
+available to Windows as `http://127.0.0.1:8000`; the two Windows Vite servers
+are started with `npm run dev:admin` and `npm run dev:member` on ports 5173 and
+5174. The runner first requires the normal Windows demo to be stopped; it never
+stops an unrecorded process. It creates `~/.venvs/intellistock-demo`, stores
+SQLite at `~/intellistock-demo.db`, and keeps its mode-600 environment at
+`~/.intellistock-ebpf-demo.env`. The harmless sensitive-path fixture is
+`~/.intellistock_test_sensitive`. BCC uses Ubuntu's `/usr/bin/python3` and
+`python3-bpfcc`; only the collector runs as root. If apt packages are missing,
+the runner prints their exact names and requires confirmation before installing
+them. Do not separately forward port 8000 publicly; browser API requests use
+the Windows Vite proxy.
 
 The prerequisites are an installed Ubuntu WSL2 distribution, a BPF-capable WSL
 kernel with matching headers/tracepoints, root invocation through `wsl -u root`,
@@ -82,10 +87,13 @@ credentials remain in the ignored Windows file
 The previously recorded WSL2 check on kernel
 `6.6.114.1-microsoft-standard-WSL2` verified syscall enter/exit, scheduler
 wakeup/switch, TCP retransmit, sensitive-path `openat`, and process-exec/fork
-tracking. That prior verification is not a claim that the current machine's
-WSL runner was tested. SQLite DB latency remains app-side only, TCP retransmits
-are host-wide and may stay at zero, and WSL kernel capabilities vary. This
-privileged collector and its fixture are for development/demo use only.
+tracking (see the historical evidence below). It does not certify the runner
+on another machine or kernel. SQLite DB latency remains app-side only, TCP
+retransmits are host-wide and may stay at zero, and WSL kernel capabilities
+vary. This privileged collector and its fixture are for development/demo use
+only. Probe attachment failures are listed individually by
+`/api/observability/status`; unsupported probes remain unavailable rather than
+being represented as zero.
 
 Run the harmless security-event helper while the runner is active:
 
@@ -93,9 +101,8 @@ Run the harmless security-event helper while the runner is active:
 bash scripts/wsl/trigger_demo_events.sh
 ```
 
-It opens only the private harmless fixture generated under the WSL demo state
-directory and starts one child shell. Event descriptions intentionally omit
-the fixture path.
+It opens only `~/.intellistock_test_sensitive` and starts one child shell.
+Event descriptions intentionally omit the fixture path.
 
 ### WSL2 end-to-end verification (2026-11-24)
 

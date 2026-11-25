@@ -4,11 +4,11 @@ set -euo pipefail
 ACTION="${1:-}"
 REPO_ROOT="${2:-}"
 WSL_HOME="${3:-$HOME}"
-STATE_DIR="$WSL_HOME/.intellistock-demo"
-ENV_FILE="$STATE_DIR/demo.env"
+STATE_DIR="$WSL_HOME/.intellistock-ebpf-demo"
+ENV_FILE="$WSL_HOME/.intellistock-ebpf-demo.env"
 BACKEND_PID_FILE="$STATE_DIR/backend.pid"
 COLLECTOR_PID_FILE="$STATE_DIR/collector.pid"
-FIXTURE_FILE="$STATE_DIR/sensitive-fixture.txt"
+FIXTURE_FILE="$WSL_HOME/.intellistock_test_sensitive"
 
 require_repo() {
   if [[ -z "$REPO_ROOT" || ! -d "$REPO_ROOT/backend" || ! -d "$REPO_ROOT/ebpf" ]]; then
@@ -81,25 +81,32 @@ if env_path.exists():
         if "=" in line and not line.lstrip().startswith("#"):
             key, value = line.split("=", 1)
             values[key] = value
-for key in ("SECRET_KEY", "OBSERVABILITY_INGEST_SECRET", "INITIAL_ADMIN_PASSWORD"):
-    if not values.get(key):
+minimum_lengths = {
+    "SECRET_KEY": 32,
+    "OBSERVABILITY_INGEST_SECRET": 32,
+    "INITIAL_ADMIN_PASSWORD": 12,
+}
+for key, minimum_length in minimum_lengths.items():
+    current = values.get(key, "")
+    if (
+        len(current) < minimum_length
+        or current.casefold().startswith(("replace", "change-me", "changeme", "example", "placeholder"))
+    ):
         values[key] = secrets.token_urlsafe(48)
 values.update({
     "APP_ENV": "development",
-    "DATABASE_URL": f"sqlite:////{home.as_posix().lstrip('/')}/.intellistock-demo/intellistock.db",
+    "DATABASE_URL": f"sqlite:////{home.as_posix().lstrip('/')}/intellistock-demo.db",
     "ALLOW_SQLITE_FALLBACK": "true",
     "OBSERVABILITY_ENABLED": "true",
     "EBPF_COLLECTOR_ENABLED": "true",
     "CORS_ORIGINS": "http://localhost:5173,http://localhost:5174",
-    "SENSITIVE_PATHS": str(home / ".intellistock-demo" / "sensitive-fixture.txt"),
+    "SENSITIVE_PATHS": str(home / ".intellistock_test_sensitive"),
 })
 env_path.write_text("".join(f"{key}={value}\n" for key, value in values.items()), encoding="utf-8")
 os.chmod(env_path, 0o600)
 PY
   chmod 600 "$ENV_FILE"
-  if [[ ! -f "$FIXTURE_FILE" ]]; then
-    printf 'harmless IntelliStock eBPF demo fixture\n' > "$FIXTURE_FILE"
-  fi
+  printf 'harmless IntelliStock eBPF demo fixture\n' > "$FIXTURE_FILE"
   chmod 600 "$FIXTURE_FILE"
 }
 
@@ -140,7 +147,7 @@ start_backend() {
   fi
   mkdir -p "$STATE_DIR" "$WSL_HOME/.venvs"
   write_env_file
-  local venv="$WSL_HOME/.venvs/intellistock"
+  local venv="$WSL_HOME/.venvs/intellistock-demo"
   if [[ ! -x "$venv/bin/python" ]]; then
     python3 -m venv "$venv"
   fi
@@ -158,7 +165,7 @@ start_backend() {
     cd "$WSL_HOME"
     load_env_file
     export PYTHONPATH="$REPO_ROOT/backend"
-    "$venv/bin/python" -m scripts.seed_data >/dev/null
+    "$venv/bin/python" -m scripts.seed_data >/dev/null 2>&1
     "$venv/bin/python" -m scripts.create_demo_users >/dev/null
   )
 
@@ -187,8 +194,19 @@ start_collector() {
     echo "A recorded WSL collector is already running." >&2
     exit 2
   fi
+  local backend_pid backend_process_name
+  backend_pid="$(cat "$BACKEND_PID_FILE" 2>/dev/null || true)"
+  if [[ ! "$backend_pid" =~ ^[0-9]+$ || ! -r "/proc/$backend_pid/comm" ]]; then
+    echo "The recorded WSL backend process is not running." >&2
+    exit 2
+  fi
+  IFS= read -r backend_process_name < "/proc/$backend_pid/comm"
+  if [[ ! "$backend_process_name" =~ ^[A-Za-z0-9_.-]{1,15}$ ]]; then
+    echo "Could not determine a valid backend process name for collector discovery." >&2
+    exit 2
+  fi
   load_env_file
-  nohup env BACKEND_PROCESS_NAME=uvicorn \
+  nohup env "BACKEND_PROCESS_NAME=$backend_process_name" \
     OBSERVABILITY_INGEST_URL=http://127.0.0.1:8000/api/observability/ingest \
     /usr/bin/python3 "$REPO_ROOT/ebpf/collector.py" \
     > "$STATE_DIR/collector.log" 2>&1 < /dev/null &
@@ -237,6 +255,9 @@ stop_recorded_process() {
 
 status() {
   local running=0
+  local recorded_backend recorded_collector
+  recorded_backend="$(cat "$BACKEND_PID_FILE" 2>/dev/null || true)"
+  recorded_collector="$(cat "$COLLECTOR_PID_FILE" 2>/dev/null || true)"
   for spec in "backend:$BACKEND_PID_FILE:uvicorn app.main:app" "collector:$COLLECTOR_PID_FILE:collector.py"; do
     IFS=: read -r name file marker <<< "$spec"
     if [[ -f "$file" ]]; then
@@ -252,6 +273,26 @@ status() {
       fi
     fi
   done
+  while read -r pid command; do
+    [[ "$pid" =~ ^[0-9]+$ ]] || continue
+    if [[ "$command" == *"uvicorn app.main:app"* ]]; then
+      local expected_backend_start actual_start
+      expected_backend_start="$(cat "${BACKEND_PID_FILE}.start" 2>/dev/null || true)"
+      actual_start="$(process_start_ticks "$pid")"
+      if [[ "$pid" != "$recorded_backend" || "$actual_start" != "$expected_backend_start" ]]; then
+        echo "UNTRACKED_UVICORN_PRESENT"
+        running=1
+      fi
+    elif [[ "$command" == *"collector.py"* ]]; then
+      local expected_collector_start actual_start
+      expected_collector_start="$(cat "${COLLECTOR_PID_FILE}.start" 2>/dev/null || true)"
+      actual_start="$(process_start_ticks "$pid")"
+      if [[ "$pid" != "$recorded_collector" || "$actual_start" != "$expected_collector_start" ]]; then
+        echo "UNTRACKED_COLLECTOR_PRESENT"
+        running=1
+      fi
+    fi
+  done < <(ps -eo pid=,args=)
   if [[ "$running" -eq 0 ]]; then
     echo "ALL_STOPPED"
   fi
