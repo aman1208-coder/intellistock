@@ -70,7 +70,11 @@ function Invoke-WslHelper {
     foreach ($argument in $Arguments) {
         $quotedArguments += ConvertTo-BashLiteral $argument
     }
-    $command = 'exec bash ' + ($quotedArguments -join ' ')
+    $helperPath = $quotedArguments[0]
+    $helperArguments = @($quotedArguments | Select-Object -Skip 1)
+    $command = 'set -o pipefail; tr -d $''\r'' < ' + $helperPath +
+        ' | bash -s -- ' + ($helperArguments -join ' ') +
+        ' || { status=$?; printf ''%s\n'' ''WSL helper failed after CR removal; check its first line and Bash syntax.'' >&2; exit "$status"; }'
     return Invoke-WslCommand -WslExecutable $WslExecutable -Distro $Distro `
         -BashCommand $command -FailureMessage $FailureMessage `
         -AllowedExitCodes $AllowedExitCodes -AsRoot:$AsRoot
