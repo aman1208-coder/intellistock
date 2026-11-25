@@ -142,6 +142,7 @@ export interface ObservabilityStatus {
   active_database: 'postgresql' | 'sqlite';
   kernel_version: string;
   probes_loaded: string[];
+  probes?: ProbeStatus[];
   last_update: string | null;
   enabled: boolean;
 }
@@ -156,11 +157,17 @@ export interface DbLatency {
 }
 
 export interface NetworkStats {
-  retransmits: number;
-  resets: number;
-  connection_failures: number;
-  connection_rate: number;
-  tcp_rtt_p95_ms: number;
+  retransmits: number | null;
+  resets: number | null;
+  connection_failures: number | null;
+  connection_rate: number | null;
+  tcp_rtt_p95_ms: number | null;
+}
+
+export interface ProbeStatus {
+  name: string;
+  status: 'loaded' | 'failed';
+  reason: string | null;
 }
 
 export interface SecurityEvent {

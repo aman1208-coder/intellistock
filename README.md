@@ -137,6 +137,16 @@ with local `5173`, a dev-tunnel `-5173.` hostname, a configured override, and an
 unmatched origin; ensure generated URLs contain no credentials or query/hash.
 Check the dialog at 360px, 768px, and 1440px widths.
 
+### Demo runtime selection
+
+Use `.\start_demo.ps1` for the default all-Windows demo with fallback
+observability, or `.\scripts\start_demo_wsl.ps1` when WSL2/BCC prerequisites are
+available and the dashboard should show eBPF telemetry. The optional WSL runner
+keeps both Vite frontends and their existing local API proxy on Windows;
+`.\scripts\stop_demo_wsl.ps1` stops only its recorded processes. See
+[the eBPF integration guide](./docs/EBPF_INTEGRATION.md#demo-in-ebpf-mode) for
+prerequisites and limitations.
+
 The SQLite safe sale path uses an atomic conditional stock update, so concurrent safe sales preserve inventory correctly. SQLite does not support row-level `SELECT ... FOR UPDATE`; the row-locking comparison and the deliberately racy unsafe lost-update demonstration are meaningful only with PostgreSQL. Use Option B for that concurrency demo.
 
 ### Option B: PostgreSQL with Docker Compose

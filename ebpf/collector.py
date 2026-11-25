@@ -170,6 +170,52 @@ def _event_severity(kind: str, path: str, comm: str, sensitive_paths: tuple[str,
     return None
 
 
+PROBE_GROUPS = {
+    "syscalls": (("raw_syscalls", "sys_enter"), ("raw_syscalls", "sys_exit")),
+    "scheduler": (("raw_syscalls", "sys_enter"), ("sched", "sched_wakeup"), ("sched", "sched_switch")),
+    "network": (("tcp", "tcp_retransmit_skb"),),
+    "security-openat": (("raw_syscalls", "sys_enter"), ("syscalls", "sys_enter_openat")),
+    "security-process": (
+        ("raw_syscalls", "sys_enter"),
+        ("sched", "sched_process_exec"),
+        ("sched", "sched_process_fork"),
+        ("sched", "sched_process_exit"),
+    ),
+}
+TRACEPOINT_PROBE_PATTERN = re.compile(r"TRACEPOINT_PROBE\(\s*([^,]+),\s*([^)]+)\)\s*\{")
+
+
+def _tracepoint_blocks(source: str) -> dict[tuple[str, str], tuple[int, int]]:
+    blocks = {}
+    for match in TRACEPOINT_PROBE_PATTERN.finditer(source):
+        key = (match.group(1).strip(), match.group(2).strip())
+        opening = source.find("{", match.start(), match.end())
+        depth = 0
+        for index in range(opening, len(source)):
+            if source[index] == "{":
+                depth += 1
+            elif source[index] == "}":
+                depth -= 1
+                if depth == 0:
+                    blocks[key] = (match.start(), index + 1)
+                    break
+        else:
+            raise ValueError(f"Unclosed tracepoint probe block: {key[0]}:{key[1]}")
+    return blocks
+
+
+def _source_for_probes(source: str, selected: tuple[tuple[str, str], ...]) -> str:
+    blocks = _tracepoint_blocks(source)
+    missing = set(selected) - blocks.keys()
+    if missing:
+        raise ValueError("Missing probe source: " + ", ".join(f"{group}:{name}" for group, name in sorted(missing)))
+    selected_set = set(selected)
+    for key, (start, end) in sorted(blocks.items(), key=lambda item: item[1][0], reverse=True):
+        if key not in selected_set:
+            source = source[:start] + source[end:]
+    return source
+
+
 def main() -> int:
     backend_process_name = os.getenv("BACKEND_PROCESS_NAME", "uvicorn").strip()
     if not re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", backend_process_name):
@@ -190,37 +236,101 @@ def main() -> int:
         return 2
     sensitive_paths = tuple(item.strip() for item in os.getenv("SENSITIVE_PATHS", "/.env,/etc/passwd,/etc/shadow,/.ssh,intellistock.db").split(","))
     program = PROGRAM.replace("BACKEND_PROCESS_NAME", json.dumps(backend_process_name))
-    try:
-        bpf = BPF(text=program)
-    except Exception as exc:
-        print(f"Unable to load eBPF probes on kernel {platform.release()}: {exc}", file=sys.stderr)
+    contexts: dict[str, BPF] = {}
+    probe_status: dict[tuple[str, str], dict[str, str | None]] = {}
+    for group, probes in PROBE_GROUPS.items():
+        try:
+            context = BPF(text=_source_for_probes(program, probes))
+        except Exception as exc:
+            reason = " ".join(str(exc).split())[:512] or type(exc).__name__
+            print(
+                f"eBPF probe group {group} failed; other groups will continue: {reason}",
+                file=sys.stderr,
+                flush=True,
+            )
+            for probe in probes:
+                if probe_status.get(probe, {}).get("status") != "loaded":
+                    probe_status[probe] = {"name": f"{probe[0]}:{probe[1]}", "status": "failed", "reason": reason}
+        else:
+            contexts[group] = context
+            for probe in probes:
+                probe_status[probe] = {"name": f"{probe[0]}:{probe[1]}", "status": "loaded", "reason": None}
+
+    if not contexts:
+        print(f"No eBPF probe groups loaded on kernel {platform.release()}.", file=sys.stderr)
+        failure_payload = {
+            "collector": "fallback",
+            "probes": list(probe_status.values()),
+            "probes_loaded": [],
+        }
+        request = urllib.request.Request(endpoint, data=json.dumps(failure_payload).encode(), headers={
+            "Content-Type": "application/json", "X-Ingest-Secret": secret}, method="POST")
+        try:
+            with urllib.request.urlopen(request, timeout=3):
+                pass
+        except (urllib.error.URLError, TimeoutError):
+            pass
         return 3
 
     events: deque[dict[str, object]] = deque(maxlen=100)
 
-    def on_security_event(_cpu, data, _size):
-        raw = bpf["security_events"].event(data)
-        kind = raw.kind.decode(errors="replace").rstrip("\0")
-        path = raw.path.decode(errors="replace").rstrip("\0")
-        comm = raw.comm.decode(errors="replace").rstrip("\0")[:16]
-        classified = _event_severity(kind, path, comm, sensitive_paths)
-        if classified:
-            severity, details = classified
-            events.append({"timestamp": datetime.now(timezone.utc).isoformat(), "pid": int(raw.pid),
-                           "comm": comm,
-                           "type": kind, "details": details, "severity": severity})
+    def make_security_handler(context: BPF):
+        def on_security_event(_cpu, data, _size):
+            raw = context["security_events"].event(data)
+            kind = raw.kind.decode(errors="replace").rstrip("\0")
+            path = raw.path.decode(errors="replace").rstrip("\0")
+            comm = raw.comm.decode(errors="replace").rstrip("\0")[:16]
+            classified = _event_severity(kind, path, comm, sensitive_paths)
+            if classified:
+                severity, details = classified
+                events.append({"timestamp": datetime.now(timezone.utc).isoformat(), "pid": int(raw.pid),
+                               "comm": comm,
+                               "type": kind, "details": details, "severity": severity})
+        return on_security_event
 
-    bpf["security_events"].open_perf_buffer(on_security_event, page_cnt=8)
-    loaded = ["raw_syscalls:sys_enter", "raw_syscalls:sys_exit", "sched:sched_wakeup", "sched:sched_switch",
-              "tcp:tcp_retransmit_skb", "syscalls:sys_enter_openat", "sched:sched_process_exec",
-              "sched:sched_process_fork", "sched:sched_process_exit"]
-    target_map = bpf["target_tgid"]
-    target_map[ctypes.c_int(0)] = ctypes.c_uint(pid_hint or 0)
+    for group in ("security-openat", "security-process"):
+        context = contexts.get(group)
+        if context is None:
+            continue
+        try:
+            context["security_events"].open_perf_buffer(make_security_handler(context), page_cnt=8)
+        except Exception as exc:
+            reason = " ".join(str(exc).split())[:512] or type(exc).__name__
+            group_events = (
+                (("syscalls", "sys_enter_openat"),)
+                if group == "security-openat"
+                else (("sched", "sched_process_exec"), ("sched", "sched_process_fork"), ("sched", "sched_process_exit"))
+            )
+            for probe in group_events:
+                probe_status[probe] = {"name": f"{probe[0]}:{probe[1]}", "status": "failed", "reason": reason}
+            print(f"eBPF event buffer for {group} failed: {reason}", file=sys.stderr, flush=True)
+
+    loaded = sorted(
+        result["name"] for result in probe_status.values() if result["status"] == "loaded"
+    )
+    serialized_probe_status = sorted(probe_status.values(), key=lambda item: str(item["name"]))
+
+    def update_probe_status(probes: tuple[tuple[str, str], ...], reason: str) -> None:
+        nonlocal loaded, serialized_probe_status
+        for probe in probes:
+            probe_status[probe] = {
+                "name": f"{probe[0]}:{probe[1]}",
+                "status": "failed",
+                "reason": reason[:512],
+            }
+        loaded = sorted(
+            result["name"] for result in probe_status.values() if result["status"] == "loaded"
+        )
+        serialized_probe_status = sorted(probe_status.values(), key=lambda item: str(item["name"]))
+
+    for group, context in contexts.items():
+        if group != "network":
+            context["target_tgid"][ctypes.c_int(0)] = ctypes.c_uint(pid_hint or 0)
     target_pid = pid_hint
     candidate_first_seen: dict[int, int] = {}
     last_discovery_notice = 0.0
     print(
-        f"eBPF probes loaded; resolving comm={backend_process_name!r} on {platform.release()}",
+        f"eBPF loaded {len(loaded)} probes; resolving comm={backend_process_name!r} on {platform.release()}",
         flush=True,
     )
     running = True
@@ -233,19 +343,41 @@ def main() -> int:
     signal.signal(signal.SIGINT, stop)
     while running:
         try:
-            bpf.perf_buffer_poll(timeout=200)
+            for group in ("security-openat", "security-process"):
+                context = contexts.get(group)
+                if context is not None:
+                    try:
+                        context.perf_buffer_poll(timeout=20)
+                    except Exception as exc:
+                        reason = f"{type(exc).__name__}: {' '.join(str(exc).split())}"
+                        affected = (
+                            (("syscalls", "sys_enter_openat"),)
+                            if group == "security-openat"
+                            else (("sched", "sched_process_exec"), ("sched", "sched_process_fork"), ("sched", "sched_process_exit"))
+                        )
+                        update_probe_status(affected, reason)
+                        print(
+                            f"Perf buffer poll failed for {group}: {reason[:512]}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
             now_ns = time.monotonic_ns()
             candidates: list[tuple[int, int]] = []
-            for candidate, timestamps in list(bpf["backend_candidates"].items()):
-                kernel_tgid = int(candidate.value)
-                last_seen = int(timestamps.last_seen_ns)
-                first_seen = int(timestamps.first_seen_ns)
-                if now_ns - last_seen > 5_000_000_000:
-                    del bpf["backend_candidates"][candidate]
-                    candidate_first_seen.pop(kernel_tgid, None)
+            for group, context in contexts.items():
+                if group == "network":
                     continue
-                candidate_first_seen.setdefault(kernel_tgid, first_seen)
-                candidates.append((kernel_tgid, last_seen))
+                for candidate, timestamps in list(context["backend_candidates"].items()):
+                    kernel_tgid = int(candidate.value)
+                    last_seen = int(timestamps.last_seen_ns)
+                    first_seen = int(timestamps.first_seen_ns)
+                    if now_ns - last_seen > 5_000_000_000:
+                        del context["backend_candidates"][candidate]
+                        continue
+                    candidate_first_seen[kernel_tgid] = min(
+                        candidate_first_seen.get(kernel_tgid, first_seen),
+                        first_seen,
+                    )
+                    candidates.append((kernel_tgid, last_seen))
 
             active_ids = {candidate for candidate, _ in candidates}
             candidate_first_seen = {
@@ -262,7 +394,9 @@ def main() -> int:
 
             if resolved_pid != target_pid:
                 target_pid = resolved_pid
-                target_map[ctypes.c_int(0)] = ctypes.c_uint(target_pid or 0)
+                for group, context in contexts.items():
+                    if group != "network":
+                        context["target_tgid"][ctypes.c_int(0)] = ctypes.c_uint(target_pid or 0)
                 if target_pid is not None:
                     print(
                         f"Tracking backend TGID {target_pid} (comm={backend_process_name!r})",
@@ -276,11 +410,26 @@ def main() -> int:
                 )
                 last_discovery_notice = time.monotonic()
 
-            counts = {str(key.value): int(value.value) for key, value in bpf["syscall_counts"].items()}
-            syscall_hist = {int(key.value): int(value.value) for key, value in bpf["syscall_latency_us"].items()}
-            runq_hist = {int(key.value): int(value.value) for key, value in bpf["runq_latency_us"].items()}
-            retransmits = int(bpf["tcp_retransmits"][ctypes.c_int(0)].value)
-            payload = {"collector": "ebpf", "probes_loaded": loaded,
+            syscall_context = contexts.get("syscalls")
+            scheduler_context = contexts.get("scheduler")
+            network_context = contexts.get("network")
+            counts = (
+                {str(key.value): int(value.value) for key, value in syscall_context["syscall_counts"].items()}
+                if syscall_context else {}
+            )
+            syscall_hist = (
+                {int(key.value): int(value.value) for key, value in syscall_context["syscall_latency_us"].items()}
+                if syscall_context else {}
+            )
+            runq_hist = (
+                {int(key.value): int(value.value) for key, value in scheduler_context["runq_latency_us"].items()}
+                if scheduler_context else {}
+            )
+            retransmits = (
+                int(network_context["tcp_retransmits"][ctypes.c_int(0)].value)
+                if network_context else None
+            )
+            payload = {"collector": "ebpf", "probes_loaded": loaded, "probes": serialized_probe_status,
                        "cpu": {"process_percent": None, "runq_p95_us": _log2_percentile(runq_hist, .95)},
                        "syscalls": {"counts": counts, "latency_histogram_log2_us": syscall_hist,
                                     "p95_us": _log2_percentile(syscall_hist, .95)},
@@ -292,7 +441,7 @@ def main() -> int:
                 with urllib.request.urlopen(request, timeout=3):
                     events.clear()
             except (urllib.error.URLError, TimeoutError) as exc:
-                print(f"Metrics publish failed: {exc}", file=sys.stderr, flush=True)
+                print(f"Metrics publish failed: {type(exc).__name__}", file=sys.stderr, flush=True)
             time.sleep(1.8)
         except KeyboardInterrupt:
             break

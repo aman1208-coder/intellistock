@@ -16,6 +16,43 @@ For the API runtime, see the README's [environment and SQLite fallback notes](..
 
 Follow [the eBPF collector README](../ebpf/README.md). On WSL2, verify `uname -r` and `sudo bpftool feature probe kernel` before installing packages. Install with `sudo apt install bpfcc-tools python3-bpfcc linux-headers-$(uname -r) clang`; configure matching `OBSERVABILITY_INGEST_SECRET` values, then start the collector with `BACKEND_PROCESS_NAME=uvicorn`. It automatically resolves the kernel TGID and re-resolves after a backend restart. `BACKEND_PID` is an optional kernel-visible TGID hint; `find_kernel_tgid.py` remains a diagnostic helper.
 
+## Demo in eBPF mode
+
+Use the WSL2 runner from the repository root when the dashboard should receive
+real kernel telemetry. Native Windows cannot run Linux eBPF; the default
+`.\start_demo.ps1` remains the supported Windows fallback. Start/stop the
+optional WSL backend and collector, while keeping both Vite frontends on Windows:
+
+```powershell
+.\scripts\start_demo_wsl.ps1
+.\scripts\stop_demo_wsl.ps1
+```
+
+The runner expects the Ubuntu WSL2 distro, a BPF-capable Microsoft WSL kernel,
+matching kernel headers and BCC packages. It stores its Python venv, SQLite
+database, generated environment (mode 600), and harmless fixture under the WSL
+user's home; FastAPI runs as that normal user and only the BCC collector runs as
+root. The runner requests confirmation before installing any missing apt
+packages. Windows localhost forwarding carries health checks to WSL, while the
+two Vite servers stay on ports 5173/5174 and continue using their existing
+`127.0.0.1:8000` proxy. Port 8000 does not need a public tunnel.
+
+The previous WSL2 smoke check documented above verified syscall counts,
+scheduler run-queue latency, TCP retransmit counting, openat sensitive-path
+classification, and process-exec/child tracking. Probe status now reports
+loaded or failed tracepoints with a reason; a failed feature group does not
+prevent other groups from running. A zero retransmit count is a real sample;
+an unavailable probe is represented as null and shown as unavailable. Use
+`bash scripts/wsl/trigger_demo_events.sh` to open only the harmless WSL fixture
+and spawn one child process. The fixture path is never included in event
+details.
+
+This is a dev/demo setup only: kernel/tracepoint support differs between WSL
+versions, SQLite provides app-side DB latency rather than database-engine
+latency, and the privileged collector should not be exposed as a production
+service. Keep the ingest secret private and do not forward the backend tunnel
+publicly.
+
 `docker-compose.ebpf.yml` is an optional development override. It grants host PID visibility and privileged kernel mounts; this is for local demos only. Production should use a dedicated node agent with the smallest possible capabilities and a private authenticated socket.
 
 ## Probe mapping and limits
@@ -43,7 +80,7 @@ The frontend dashboard displayed eBPF active status, SQLite, scheduler and sysca
 1. Start the app and log in; open Observability and confirm the collector badge.
 2. On PostgreSQL, run the concurrency panel in safe mode while watching request and DB timing. Row locks make competing transactions wait; SQLite ignores `FOR UPDATE` and cannot demonstrate that effect.
 3. Ask the chatbot “why is the app slow right now?” and inspect its live metrics and sources.
-4. Optional security-event demo: add a harmless disposable file path to test-only `SENSITIVE_PATHS`, then open it from a tracked process and spawn `/bin/sh`. This WSL2 setup emitted both events. Keep the path private in the configuration and never read host secrets or a real `.env` file.
+4. Optional security-event demo: run `bash scripts/wsl/trigger_demo_events.sh`. It opens the runner's harmless disposable fixture from a tracked process and spawns `/bin/sh`. Keep the path private in the configuration and never read host secrets or a real `.env` file.
 
 ## Viva Q&A
 

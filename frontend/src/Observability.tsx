@@ -11,6 +11,7 @@ import {
   type ObservabilityHistorySample,
   type ObservabilityMetrics,
   type ObservabilityStatus,
+  type ProbeStatus,
   type Product,
   type SecurityEvent,
 } from './api';
@@ -83,17 +84,29 @@ export default function Observability({ products, canManage }: { products: Produ
   const db = metrics?.db_latency;
   const network = metrics?.network;
   const syscallIds = Object.keys(metrics?.syscalls.counts ?? {}).length;
+  const probeFailure = (names: string[]) => status?.probes?.find(
+    (probe: ProbeStatus) => names.includes(probe.name) && probe.status === 'failed',
+  )?.reason;
   const schedulerP95 = metrics?.cpu.runq_p95_us;
+  const schedulerProbeFailure = probeFailure(['sched:sched_wakeup', 'sched:sched_switch']);
   const cpuSummary = metrics?.cpu.process_percent != null
     ? `${metrics.cpu.process_percent.toFixed(1)}% CPU`
     : schedulerP95 != null
       ? `Run queue p95 ${schedulerP95.toFixed(1)} µs`
+      : schedulerProbeFailure
+        ? `Run queue unavailable: ${schedulerProbeFailure}`
       : status?.collector === 'ebpf'
         ? 'No run-queue samples'
         : 'CPU unavailable';
   const needsEbpfMessage = status?.collector === 'fallback'
     ? 'Unavailable in fallback mode (needs eBPF)'
     : 'No data yet';
+  const chartEmptyMessage = (names: string[]) => probeFailure(names)
+    ? `Probe unavailable: ${probeFailure(names)}`
+    : needsEbpfMessage;
+  const eBpfProbeStatuses = status?.probes?.filter(
+    (probe) => probe.name.includes(':') || probe.status === 'failed',
+  ) ?? [];
 
   const latencySeries = useMemo<LineSeries[]>(() => [
     {
@@ -140,13 +153,26 @@ export default function Observability({ products, canManage }: { products: Produ
           <h2>Observability</h2>
         </div>
         <span className={`collector-badge ${status?.collector ?? 'fallback'}`}>
-          {status?.collector === 'ebpf' ? 'eBPF active' : 'Fallback collector'}
+          {status?.collector === 'ebpf' ? 'eBPF collector' : 'Fallback collector'}
         </span>
       </div>
 
       <div className="fallback-notice">
         Active database: {status?.active_database ?? 'checking…'}
       </div>
+      {eBpfProbeStatuses.length > 0 ? (
+        <details className="probe-status-list">
+          <summary>eBPF probe status</summary>
+          <ul>
+            {eBpfProbeStatuses.map((probe) => (
+              <li key={probe.name}>
+                <strong>{probe.name}</strong>: {probe.status}
+                {probe.reason ? ` — ${probe.reason}` : ''}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
 
       {status?.collector === 'fallback' && (
         <div className="fallback-notice">
@@ -223,28 +249,28 @@ export default function Observability({ products, canManage }: { products: Produ
           series={syscallRateSeries}
           valueSuffix="calls/s"
           area
-          emptyMessage={needsEbpfMessage}
+          emptyMessage={chartEmptyMessage(['raw_syscalls:sys_enter', 'raw_syscalls:sys_exit'])}
           filename="intellistock-syscalls-per-second.svg"
         />
         <DonutChart
           title="Syscalls by type"
           description="Top eight x86_64 syscall names; remaining calls are grouped as other."
           segments={breakdown?.syscalls_by_name ?? []}
-          emptyMessage={needsEbpfMessage}
+          emptyMessage={chartEmptyMessage(['raw_syscalls:sys_enter', 'raw_syscalls:sys_exit'])}
           filename="intellistock-syscalls-by-type.svg"
         />
         <DonutChart
           title="Security events by severity"
           description="Severity counts from the bounded recent event buffer."
           segments={breakdown?.security_by_severity ?? []}
-          emptyMessage={needsEbpfMessage}
+          emptyMessage={chartEmptyMessage(['syscalls:sys_enter_openat', 'sched:sched_process_exec', 'sched:sched_process_fork', 'sched:sched_process_exit'])}
           filename="intellistock-security-by-severity.svg"
         />
         <DonutChart
           title="Security events by type"
           description="Recent security-event types, including openat and process execution."
           segments={breakdown?.security_by_type ?? []}
-          emptyMessage={needsEbpfMessage}
+          emptyMessage={chartEmptyMessage(['syscalls:sys_enter_openat', 'sched:sched_process_exec', 'sched:sched_process_fork', 'sched:sched_process_exit'])}
           filename="intellistock-security-by-type.svg"
         />
         <BarChart
@@ -260,7 +286,7 @@ export default function Observability({ products, canManage }: { products: Produ
           samples={history}
           series={retransmitSeries}
           valueSuffix="retransmits"
-          emptyMessage={needsEbpfMessage}
+          emptyMessage={chartEmptyMessage(['tcp:tcp_retransmit_skb'])}
           filename="intellistock-tcp-retransmits.svg"
         />
       </div>

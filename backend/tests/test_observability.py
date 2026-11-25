@@ -18,10 +18,10 @@ for import_path in (str(BACKEND_DIR), str(PROJECT_ROOT)):
         sys.path.insert(0, import_path)
 
 from app.services.observability import ObservabilityStore, RingBuffer
-from app.api.observability import _ingest_secret_is_configured, ingest
+from app.api.observability import _ingest_secret_is_configured, get_status, ingest
 from app.api import observability as observability_api
 from app.core.security import get_current_user
-from app.schemas.observability import ObservabilityIngest
+from app.schemas.observability import ObservabilityIngest, ObservabilityStatus
 from app.schemas.user import LoginRequest
 
 
@@ -97,6 +97,38 @@ class ObservabilityTests(unittest.TestCase):
 
         self.assertEqual(result, {"accepted": True})
         store_ingest.assert_called_once()
+
+    def test_ingested_probe_failures_are_reported_with_reasons(self) -> None:
+        store = ObservabilityStore()
+        store.ingest({
+            "collector": "ebpf",
+            "probes_loaded": ["raw_syscalls:sys_enter"],
+            "probes": [
+                {"name": "raw_syscalls:sys_enter", "status": "loaded"},
+                {"name": "tcp:tcp_retransmit_skb", "status": "failed", "reason": "tracepoint unavailable"},
+            ],
+            "network": {"retransmits": None},
+        })
+
+        status = store.status()
+        self.assertEqual(status["probes"][1]["status"], "failed")
+        self.assertEqual(status["probes"][1]["reason"], "tracepoint unavailable")
+        self.assertIsNone(store.snapshot()["network"]["retransmits"])
+
+    def test_status_handler_serializes_probe_failures(self) -> None:
+        store = ObservabilityStore()
+        store.ingest({
+            "collector": "ebpf",
+            "probes_loaded": [],
+            "probes": [
+                {"name": "tcp:tcp_retransmit_skb", "status": "failed", "reason": "tracepoint unavailable"},
+            ],
+        })
+        with patch.object(observability_api, "observability_store", store):
+            response = ObservabilityStatus.model_validate(get_status(SimpleNamespace(id=1)))
+
+        self.assertEqual(response.probes[0].status, "failed")
+        self.assertEqual(response.probes[0].reason, "tracepoint unavailable")
 
     def test_ingest_schema_rejects_invalid_security_severity(self) -> None:
         with self.assertRaises(ValueError):

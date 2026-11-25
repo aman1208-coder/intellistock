@@ -1,6 +1,6 @@
 # Optional Linux eBPF collector
 
-The FastAPI process stays unprivileged and uses fallback telemetry by default. The separate BCC collector attaches probes only after loading succeeds; it reports `collector: "ebpf"` to the API after authenticated ingest. If BCC import, verifier/load, or permissions fail, the collector exits with an error and the API continues in fallback mode.
+The FastAPI process stays unprivileged and uses fallback telemetry by default. The separate BCC collector reports `collector: "ebpf"` after authenticated ingest when at least one probe group loads. If BCC import or permissions fail, the collector exits with an error and the API continues in fallback mode; individual verifier/tracepoint failures are reported while available groups continue.
 
 ## WSL2 / Ubuntu setup
 
@@ -44,11 +44,58 @@ Set `BACKEND_PROCESS_NAME` if the API has a different Linux process name. `BACKE
 - `syscalls:sys_enter_openat`: tracked backend and descendant process events are copied to a perf buffer. User space checks configured sensitive path patterns and drops non-matches; emitted details omit the filename.
 - `sched:sched_process_exec`, `sched:sched_process_fork`, `sched:sched_process_exit`: reports tracked executions, tracks child processes, and removes exited tasks. The process-name match also re-resolves the backend after a restart.
 
-The verifier checks BPF programs before loading. BPF maps aggregate high-rate counters and histograms in kernel space; only security candidates are sent through the perf buffer. App request/transaction timing remains available from the API fallback path.
+The verifier checks BPF programs before loading. The collector loads syscall, scheduler, network and security probe groups independently; a failed group reports each affected tracepoint and its reason while other groups continue. Syscall enter/exit and scheduler wakeup/switch are paired because their maps share state. BPF maps aggregate high-rate counters and histograms in kernel space; only security candidates are sent through the perf buffer. App request/transaction timing remains available from the API fallback path.
 
 ## Limitations
 
-Database p50/p95/p99 in this build come from measured app-side transaction duration, not a kernel/PostgreSQL execution probe. TCP reset counts, connection failures/rates by remote address, and RTT are not implemented. Child processes are tracked recursively through fork/exit tracepoints, but the API does not expose a full process tree. The current openat filter matches the path string supplied by the process; relative paths may not resolve to configured absolute sensitive paths. A single missing kernel tracepoint can prevent this combined collector program from loading; the API then remains in fallback mode.
+Database p50/p95/p99 in this build come from measured app-side transaction duration, not a kernel/PostgreSQL execution probe. TCP reset counts, connection failures/rates by remote address, and RTT are not implemented. Child processes are tracked recursively through fork/exit tracepoints, but the API does not expose a full process tree. The current openat filter matches the path string supplied by the process; relative paths may not resolve to configured absolute sensitive paths. Failed probe groups are reported by `/api/observability/status`; other successfully attached groups continue.
+
+## Demo in eBPF mode
+
+Windows cannot attach Linux eBPF programs to its kernel. Keep `.\start_demo.ps1`
+as the normal Windows fallback demo. Use the optional WSL2 runner when you want
+the API and privileged BCC collector on a Linux kernel while the React frontends
+and their VS Code tunnel ports remain on Windows:
+
+```powershell
+.\scripts\start_demo_wsl.ps1
+.\scripts\stop_demo_wsl.ps1
+```
+
+The runner uses the `Ubuntu` WSL2 distribution, the WSL localhost-forwarding
+bridge for Windows health checks, and Windows Vite servers on ports 5173 and
+5174. It creates a venv and SQLite database under the normal WSL user's home,
+uses Ubuntu's `/usr/bin/python3` and `python3-bpfcc` for BCC, and starts only the
+collector as root. If Ubuntu apt packages are missing, the runner lists their
+exact names and requires confirmation before installing any. Do not separately
+forward port 8000 publicly; the frontend requests use Vite's Windows-side API
+proxy.
+
+The prerequisites are an installed Ubuntu WSL2 distribution, a BPF-capable WSL
+kernel with matching headers/tracepoints, root invocation through `wsl -u root`,
+and the packages `python3-venv`, `python3-bpfcc`, `bpfcc-tools`, `clang`,
+`bpftool`, and matching `linux-headers-$(uname -r)`. The runner's private
+environment and harmless security-event fixture live under the WSL home; demo
+credentials remain in the ignored Windows file
+`backend/demo_credentials.local.txt`.
+
+The previously recorded WSL2 check on kernel
+`6.6.114.1-microsoft-standard-WSL2` verified syscall enter/exit, scheduler
+wakeup/switch, TCP retransmit, sensitive-path `openat`, and process-exec/fork
+tracking. That prior verification is not a claim that the current machine's
+WSL runner was tested. SQLite DB latency remains app-side only, TCP retransmits
+are host-wide and may stay at zero, and WSL kernel capabilities vary. This
+privileged collector and its fixture are for development/demo use only.
+
+Run the harmless security-event helper while the runner is active:
+
+```bash
+bash scripts/wsl/trigger_demo_events.sh
+```
+
+It opens only the private harmless fixture generated under the WSL demo state
+directory and starts one child shell. Event descriptions intentionally omit
+the fixture path.
 
 ### WSL2 end-to-end verification (2026-11-24)
 

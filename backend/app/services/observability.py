@@ -127,12 +127,17 @@ class ObservabilityStore:
         self._last_security_events_total = 0
         self.metrics: dict[str, Any] = {}
         self.probes_loaded: list[str] = []
+        self.probes: list[dict[str, Any]] = []
         self.last_update: str | None = None
         self.ebpf = EbpfCollector()
         self.fallback = FallbackCollector()
         self.collector = "ebpf" if self.ebpf.available else "fallback"
         if self.collector == "fallback":
             self.probes_loaded = self.fallback.probe_load_attempt()
+            self.probes = [
+                {"name": name, "status": "loaded", "reason": None}
+                for name in self.probes_loaded
+            ]
         import logging
         logging.getLogger(__name__).info("Observability collector active: %s", self.collector)
 
@@ -177,7 +182,19 @@ class ObservabilityStore:
                     if key == "db_latency" and not payload[key].get("samples"):
                         continue
                     self.metrics[key] = payload[key]
-            self.probes_loaded = list(payload.get("probes_loaded") or self.probes_loaded)
+            if "probes_loaded" in payload:
+                self.probes_loaded = list(payload["probes_loaded"])
+            incoming_probes = payload.get("probes")
+            if incoming_probes:
+                self.probes = [
+                    item.model_dump() if hasattr(item, "model_dump") else dict(item)
+                    for item in incoming_probes
+                ]
+            elif payload.get("probes_loaded"):
+                self.probes = [
+                    {"name": name, "status": "loaded", "reason": None}
+                    for name in self.probes_loaded
+                ]
             if self.collector == "ebpf":
                 for event in payload.get("security_events", []):
                     self.security_events.append(event)
@@ -197,6 +214,10 @@ class ObservabilityStore:
             for key in ("cpu", "syscalls", "db_latency", "network"):
                 self.metrics.pop(key, None)
             self.probes_loaded = self.fallback.probe_load_attempt()
+            self.probes = [
+                {"name": name, "status": "loaded", "reason": None}
+                for name in self.probes_loaded
+            ]
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -380,6 +401,7 @@ class ObservabilityStore:
                 "active_database": active_database,
                 "kernel_version": platform.release(),
                 "probes_loaded": list(self.probes_loaded),
+                "probes": [dict(probe) for probe in self.probes],
                 "last_update": self.last_update,
                 "enabled": settings.observability_enabled,
             }

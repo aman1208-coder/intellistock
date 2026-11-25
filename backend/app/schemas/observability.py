@@ -15,11 +15,17 @@ class DbLatency(BaseModel):
 
 
 class NetworkStats(BaseModel):
-    retransmits: int = Field(default=0, ge=0)
-    resets: int = Field(default=0, ge=0)
-    connection_failures: int = Field(default=0, ge=0)
-    connection_rate: float = Field(default=0, ge=0)
-    tcp_rtt_p95_ms: float = Field(default=0, ge=0)
+    retransmits: int | None = Field(default=None, ge=0)
+    resets: int | None = Field(default=None, ge=0)
+    connection_failures: int | None = Field(default=None, ge=0)
+    connection_rate: float | None = Field(default=None, ge=0)
+    tcp_rtt_p95_ms: float | None = Field(default=None, ge=0)
+
+
+class ProbeStatus(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    status: Literal["loaded", "failed"]
+    reason: str | None = Field(default=None, max_length=512)
 
 
 class CpuMetrics(BaseModel):
@@ -52,6 +58,7 @@ class ObservabilityStatus(BaseModel):
     active_database: Literal["postgresql", "sqlite"]
     kernel_version: str
     probes_loaded: list[str]
+    probes: list[ProbeStatus] = Field(default_factory=list)
     last_update: str | None
     enabled: bool
 
@@ -111,3 +118,4 @@ class ObservabilityIngest(BaseModel):
     network: NetworkStats = Field(default_factory=NetworkStats)
     security_events: list[SecurityEvent] = Field(default_factory=list, max_length=100)
     probes_loaded: list[Annotated[str, StringConstraints(max_length=100)]] = Field(default_factory=list, max_length=64)
+    probes: list[ProbeStatus] = Field(default_factory=list, max_length=64)
