@@ -128,7 +128,9 @@ dev-tunnel 5173 hosts map to their 5174 counterpart). Set
 VS Code dev tunnels open only for the signed-in tunnel owner; the recipient
 must have access to the tunnel to use the invite link. `ALLOW_PUBLIC_REGISTRATION`
 defaults to `false`; even if set to `true`, it does not permit anonymous
-registration. The app does not currently enforce a first-login password change.
+registration. New members and users whose passwords are reset must change their
+temporary password after signing in. The backend blocks all authenticated API
+requests except the password-change endpoint until the new password is saved.
 
 There is no frontend unit-test runner configured. Manually check the link helper
 with local `5173`, a dev-tunnel `-5173.` hostname, a configured override, and an

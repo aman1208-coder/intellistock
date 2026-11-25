@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Callable, Optional, Union
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
 from passlib.context import CryptContext
@@ -20,6 +20,7 @@ from app.models import User, UserRole
 
 password_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 bearer_scheme = HTTPBearer(auto_error=False)
+PASSWORD_CHANGE_PATH = "/api/auth/change-password"
 
 
 def get_password_hash(password: str) -> str:
@@ -52,6 +53,7 @@ def create_access_token(
 
 
 def get_current_user(
+	request: Request,
 	credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
 	db: Session = Depends(get_db),
 ) -> User:
@@ -76,6 +78,14 @@ def get_current_user(
 	user = db.get(User, user_id)
 	if user is None or not user.is_active:
 		raise unauthorized
+	if user.must_change_password and request.url.path != PASSWORD_CHANGE_PATH:
+		raise HTTPException(
+			status_code=status.HTTP_403_FORBIDDEN,
+			detail={
+				"code": "password_change_required",
+				"message": "Change your password before continuing.",
+			},
+		)
 	return user
 
 

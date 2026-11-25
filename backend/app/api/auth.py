@@ -10,7 +10,13 @@ from sqlalchemy.orm import Session
 from app.core.security import create_access_token, get_current_user, get_password_hash, require_role, verify_password
 from app.db.session import get_db
 from app.models import User, UserRole
-from app.schemas.user import LoginRequest, TokenResponse, UserCreate, UserCreateResponse
+from app.schemas.user import (
+    ChangePasswordRequest,
+    LoginRequest,
+    TokenResponse,
+    UserCreate,
+    UserCreateResponse,
+)
 
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
@@ -48,6 +54,7 @@ def register(
         hashed_password=get_password_hash(password),
         role=UserRole.STAFF,
         is_active=True,
+        must_change_password=True,
     )
     db.add(user)
     try:
@@ -71,6 +78,29 @@ def register(
     return response
 
 
+@router.post("/change-password")
+def change_password(
+    payload: ChangePasswordRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, str]:
+    if not verify_password(payload.current_password, user.hashed_password):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Current password is incorrect.",
+        )
+    if payload.new_password == payload.current_password:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="New password must be different from the current password.",
+        )
+
+    user.hashed_password = get_password_hash(payload.new_password)
+    user.must_change_password = False
+    db.commit()
+    return {"message": "Password changed successfully."}
+
+
 @router.post("/login", response_model=TokenResponse)
 def login(payload: LoginRequest, db: Session = Depends(get_db)) -> TokenResponse:
     user = (
@@ -84,4 +114,8 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> TokenResponse
             detail="Invalid username/email or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    return TokenResponse(access_token=create_access_token(user.id), role=user.role)
+    return TokenResponse(
+        access_token=create_access_token(user.id),
+        role=user.role,
+        must_change_password=user.must_change_password,
+    )

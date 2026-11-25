@@ -274,14 +274,31 @@ export function authHeaders(): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
-export async function login(username: string, password: string): Promise<{ access_token: string; role: UserRole }> {
-  const payload = await fetchJson<{ access_token: string; role: UserRole }>('/api/auth/login', {
+export async function login(
+  username: string,
+  password: string,
+): Promise<{ access_token: string; role: UserRole; must_change_password: boolean }> {
+  const payload = await fetchJson<{
+    access_token: string;
+    role: UserRole;
+    must_change_password: boolean;
+  }>('/api/auth/login', {
     method: 'POST',
     body: JSON.stringify({ username, password }),
   });
 
   setToken(payload.access_token);
   return payload;
+}
+
+export async function changePassword(currentPassword: string, newPassword: string): Promise<void> {
+  await fetchJson<{ message: string }>('/api/auth/change-password', {
+    method: 'POST',
+    body: JSON.stringify({
+      current_password: currentPassword,
+      new_password: newPassword,
+    }),
+  });
 }
 
 export async function register(email: string, username: string, password?: string): Promise<MemberCreateResponse> {
@@ -411,6 +428,9 @@ export async function fetchJson<T>(path: string, options?: RequestInit): Promise
     }
 
     const error = await readError(response);
+    if (response.status === 403 && isPasswordChangeRequired(error.payload)) {
+      window.dispatchEvent(new Event('intellistock:password-change-required'));
+    }
     throw new ApiError(error.message || `Request failed with status ${response.status}`, response.status, error.payload);
   }
 
@@ -420,6 +440,17 @@ export async function fetchJson<T>(path: string, options?: RequestInit): Promise
   }
 
   return (await response.json()) as T;
+}
+
+function isPasswordChangeRequired(payload: unknown): boolean {
+  if (typeof payload !== 'object' || payload === null || !('detail' in payload)) {
+    return false;
+  }
+  const detail = payload.detail;
+  return typeof detail === 'object'
+    && detail !== null
+    && 'code' in detail
+    && detail.code === 'password_change_required';
 }
 
 export async function createProduct(data: CreateProductInput): Promise<Product> {

@@ -20,14 +20,16 @@ invite message, then must mark the credentials saved before closing. Share
 credentials privately. They are never put in a URL, browser storage, the
 Members table, or application logs. A create response contains a password only
 when the server generated it because none was submitted; reset returns its
-generated password once.
+generated password once. After initial sign-in (including after a reset), the
+member must choose a different password of at least 12 characters before other
+authenticated API access is allowed.
 
 The login link maps local port 5173 to 5174 and dev-tunnel hostnames ending in
 `-5173.<region>.devtunnels.ms` to the corresponding `-5174` hostname. Set
 `VITE_MEMBER_LOGIN_URL` in the ignored `frontend/.env` to override link
 derivation. Private VS Code dev tunnels are accessible only to the signed-in
-tunnel owner or other users explicitly granted access. A first-login password
-change is not currently enforced.
+tunnel owner or other users explicitly granted access. First-login password
+change is enforced by both the login screen and backend authorization.
 
 Manual UI checks (there is no configured frontend test runner): verify local
 port mapping, dev-tunnel mapping, override precedence, and unmatched-origin

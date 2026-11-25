@@ -1,6 +1,6 @@
 """Create the database schema and ensure a default administrator exists."""
 
-from sqlalchemy import DateTime, inspect, text
+from sqlalchemy import Boolean, DateTime, inspect, text
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -31,9 +31,27 @@ def _ensure_user_created_at(db: Session) -> None:
     db.commit()
 
 
+def _ensure_user_must_change_password(db: Session) -> None:
+    bind = db.get_bind()
+    columns = {column["name"] for column in inspect(bind).get_columns(User.__tablename__)}
+    if "must_change_password" not in columns:
+        preparer = bind.dialect.identifier_preparer
+        table_name = preparer.quote(User.__tablename__)
+        column_name = preparer.quote("must_change_password")
+        column_type = Boolean().compile(dialect=bind.dialect)
+        db.execute(
+            text(
+                f"ALTER TABLE {table_name} ADD COLUMN {column_name} "
+                f"{column_type} NOT NULL DEFAULT false"
+            )
+        )
+    db.commit()
+
+
 def init_db(db: Session) -> None:
     Base.metadata.create_all(bind=engine)
     _ensure_user_created_at(db)
+    _ensure_user_must_change_password(db)
 
     admin_password = settings.initial_admin_password
     admin = db.query(User).filter(User.email == "admin@intellistock.com").first()

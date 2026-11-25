@@ -6,7 +6,11 @@ import './polish.css';
 
 const POINTS = ['Realtime stock health', 'Warehouse-aware demand planning', 'Safe allocation and queue monitoring'];
 
-export default function Login({ onDone }: { onDone: (username: string, role: UserRole) => void }) {
+export default function Login({
+  onDone,
+}: {
+  onDone: (username: string, role: UserRole, mustChangePassword: boolean) => void;
+}) {
   const [form, setForm] = useState({ username: '', password: '' });
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -20,7 +24,7 @@ export default function Login({ onDone }: { onDone: (username: string, role: Use
     setError('');
     try {
       const session = await login(form.username.trim(), form.password);
-      onDone(form.username.trim(), session.role);
+      onDone(form.username.trim(), session.role, session.must_change_password);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
       setError(msg && msg !== 'Failed to fetch' ? msg : 'Cannot reach the API. Start the backend on port 8000, or continue with demo data.');

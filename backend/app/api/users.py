@@ -87,6 +87,7 @@ def reset_user_password(
     user = _get_user(db, user_id)
     temporary_password = secrets.token_urlsafe(24)
     user.hashed_password = get_password_hash(temporary_password)
+    user.must_change_password = True
     db.commit()
     _audit(admin, "password_reset", user)
     return PasswordResetResponse(temporary_password=temporary_password)

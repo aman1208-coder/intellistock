@@ -23,7 +23,7 @@ from app.core.config import settings
 from app.core.security import create_access_token, get_password_hash
 from app.core.validation import request_validation_exception_handler
 from app.db.base_class import Base
-from app.db.init_db import _ensure_user_created_at
+from app.db.init_db import _ensure_user_created_at, _ensure_user_must_change_password
 from app.db.session import get_db
 from app.models import User, UserRole
 
@@ -160,6 +160,7 @@ class RegistrationAuthorizationTests(unittest.TestCase):
             json={"username": "new-user", "password": temporary_password},
         )
         self.assertEqual(login.status_code, 200)
+        self.assertTrue(login.json()["must_change_password"])
         listed = self.client.get(
             "/api/users",
             headers=self.headers(self.admin_token),
@@ -167,6 +168,91 @@ class RegistrationAuthorizationTests(unittest.TestCase):
         account = next(item for item in listed.json() if item["username"] == "new-user")
         self.assertNotIn("temporary_password", account)
         self.assertNotIn("hashed_password", account)
+
+    def test_password_change_is_forced_and_cleared_after_change(self) -> None:
+        created = self.client.post(
+            "/api/auth/register",
+            json=self.payload(),
+            headers=self.headers(self.admin_token),
+        )
+        self.assertEqual(created.status_code, 201)
+        login = self.client.post(
+            "/api/auth/login",
+            json={"username": "new-user", "password": "a-strong-test-password"},
+        )
+        self.assertEqual(login.status_code, 200)
+        self.assertTrue(login.json()["must_change_password"])
+        member_headers = self.headers(login.json()["access_token"])
+
+        blocked = self.client.get("/api/users", headers=member_headers)
+        self.assertEqual(blocked.status_code, 403)
+        self.assertEqual(blocked.json()["detail"]["code"], "password_change_required")
+
+        anonymous_change = self.client.post(
+            "/api/auth/change-password",
+            json={
+                "current_password": "a-strong-test-password",
+                "new_password": "a-different-strong-password",
+            },
+        )
+        self.assertEqual(anonymous_change.status_code, 401)
+
+        wrong_current_password = self.client.post(
+            "/api/auth/change-password",
+            json={
+                "current_password": "incorrect-current-password",
+                "new_password": "a-different-strong-password",
+            },
+            headers=member_headers,
+        )
+        self.assertEqual(wrong_current_password.status_code, 400)
+
+        weak_password = self.client.post(
+            "/api/auth/change-password",
+            json={
+                "current_password": "a-strong-test-password",
+                "new_password": "too-short",
+            },
+            headers=member_headers,
+        )
+        self.assertEqual(weak_password.status_code, 422)
+
+        same_password = self.client.post(
+            "/api/auth/change-password",
+            json={
+                "current_password": "a-strong-test-password",
+                "new_password": "a-strong-test-password",
+            },
+            headers=member_headers,
+        )
+        self.assertEqual(same_password.status_code, 422)
+
+        changed = self.client.post(
+            "/api/auth/change-password",
+            json={
+                "current_password": "a-strong-test-password",
+                "new_password": "a-different-strong-password",
+            },
+            headers=member_headers,
+        )
+        self.assertEqual(changed.status_code, 200)
+
+        with self.SessionLocal() as db:
+            user = db.query(User).filter_by(username="new-user").one()
+            self.assertFalse(user.must_change_password)
+            self.assertNotEqual(user.hashed_password, "a-different-strong-password")
+
+        old_password_login = self.client.post(
+            "/api/auth/login",
+            json={"username": "new-user", "password": "a-strong-test-password"},
+        )
+        new_password_login = self.client.post(
+            "/api/auth/login",
+            json={"username": "new-user", "password": "a-different-strong-password"},
+        )
+        self.assertEqual(old_password_login.status_code, 401)
+        self.assertEqual(new_password_login.status_code, 200)
+        self.assertFalse(new_password_login.json()["must_change_password"])
 
     def test_staff_and_manager_cannot_create_accounts(self) -> None:
         for token in (self.staff_token, self.manager_token):
@@ -323,6 +409,22 @@ class RegistrationAuthorizationTests(unittest.TestCase):
             json={"username": "staff", "password": temporary_password},
         )
         self.assertEqual(login.status_code, 200)
+        self.assertTrue(login.json()["must_change_password"])
+        changed = self.client.post(
+            "/api/auth/change-password",
+            json={
+                "current_password": temporary_password,
+                "new_password": "a-new-password-after-reset",
+            },
+            headers=self.headers(login.json()["access_token"]),
+        )
+        self.assertEqual(changed.status_code, 200)
+        relogin = self.client.post(
+            "/api/auth/login",
+            json={"username": "staff", "password": "a-new-password-after-reset"},
+        )
+        self.assertEqual(relogin.status_code, 200)
+        self.assertFalse(relogin.json()["must_change_password"])
         audit_text = "\n".join(audit.output)
         self.assertIn("action=password_reset", audit_text)
         self.assertNotIn(temporary_password, audit_text)
@@ -349,11 +451,16 @@ class RegistrationAuthorizationTests(unittest.TestCase):
         try:
             with legacy_sessions() as db:
                 _ensure_user_created_at(db)
+                _ensure_user_must_change_password(db)
                 migrated = db.execute(
-                    text("SELECT username, created_at FROM users WHERE id = 1")
+                    text(
+                        "SELECT username, created_at, must_change_password "
+                        "FROM users WHERE id = 1"
+                    )
                 ).one()
                 self.assertEqual(migrated.username, "legacy")
                 self.assertIsNotNone(migrated.created_at)
+                self.assertFalse(migrated.must_change_password)
                 new_user = User(
                     email="new@example.test",
                     username="new-user",
