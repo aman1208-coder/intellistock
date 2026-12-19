@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 
 from pydantic import SecretStr, ValidationError
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.engine import make_url
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -118,6 +119,22 @@ class RuntimeConfigurationTests(unittest.TestCase):
                 db_session._get_engine()
 
         create_engine.assert_called_once_with("postgresql://db.invalid/app")
+
+    def test_postgres_scheme_normalizes_and_preserves_sslmode(self) -> None:
+        normalized = db_session._normalize_database_url(
+            "postgres://demo:placeholder@db.invalid/app?sslmode=require"
+        )
+
+        self.assertEqual(
+            normalized,
+            "postgresql://demo:placeholder@db.invalid/app?sslmode=require",
+        )
+        with patch.object(db_session, "create_engine") as create_engine:
+            db_session._create_engine(normalized)
+
+        engine_url = make_url(create_engine.call_args.args[0])
+        self.assertEqual(engine_url.drivername, "postgresql+psycopg2")
+        self.assertEqual(engine_url.query["sslmode"], "require")
 
     def test_health_and_observability_report_active_database(self) -> None:
         expected = db_session.active_database

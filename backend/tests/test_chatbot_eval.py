@@ -79,6 +79,8 @@ class HandwrittenChatbotEvaluationTests(unittest.TestCase):
         self.assertIn("I can help with", result["answer"])
         self.assertEqual(result["items"], [])
         self.assertNotRegex(result["answer"], r"\b\d+\b")
+        self.assertEqual(result["classifier_confidence"], 0.12)
+        self.assertEqual(result["confidence_threshold"], chatbot.settings.chatbot_confidence_threshold)
 
     def test_unseen_gibberish_uses_safe_real_classifier_fallback(self) -> None:
         result = chatbot.answer_stock_query(None, "nonsense klip baz")

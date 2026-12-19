@@ -220,6 +220,26 @@ The Observability panel includes rolling latency and syscall charts, route reque
 
 The chatbot classifier is an offline scikit-learn model. The training corpus is a small hand-curated set; its scores are indicative, not a guarantee of real-world intent recognition. On the fixed split, validation accuracy/macro-F1 were **0.898 / 0.900**. On 76 separate hand-written questions, accuracy/macro-F1 were **0.974 / 0.972**. A fresh 40-question blind set scored **0.975 / 0.975** once; one recommendation question was classified as out of scope. These small evaluation sets are not broad production benchmarks. See [the full evaluation and misses](docs/CHATBOT_EVALUATION.md). Rebuild the dataset with `python ml_models/chatbot/build_dataset.py`, then train with `python ml_models/chatbot/train.py` from the repository root. `model.joblib` is a pickle-based artifact: only load a copy produced from this trusted repository and training script, never an externally supplied model file.
 
+## Firebase AI Logic hybrid inference
+
+The chatbot still uses IntelliStock's authenticated classifier and live-data answers for known intents. For low-confidence out-of-scope questions or the **Ask AI** action, it can use Firebase AI Logic with **Prefer on-device** (Gemini Nano in supported desktop Chrome, with Firebase cloud fallback), **Only on-device**, or **Only cloud**. Grounding contains only minimal product fields already loaded for the current signed-in account; no credentials, tokens, or other users' data are sent. Cloud fallback sends that grounding context to Firebase.
+
+```mermaid
+flowchart LR
+  Q[Question] --> C[Authenticated classifier]
+  C -->|known intent| D[Live API answer]
+  C -->|low-confidence / Ask AI| G[Minimal authorized inventory context]
+  G --> F[Firebase AI Logic]
+  F -->|Chrome model available| N[Gemini Nano]
+  F -->|otherwise / cloud mode| W[Firebase cloud model]
+```
+
+The SDK is initialized and App Check is configured in `frontend/src/firebase.ts`; the Firebase AI Logic import and model call are in `frontend/src/firebase.ts` and `frontend/src/hybridAi.ts`. Prompt grounding, inference mode selection, and source validation are in `frontend/src/hybridCore.ts`. See [Firebase setup](docs/FIREBASE_SETUP.md) for console configuration, environment variables, Chrome requirements, and run instructions.
+
+Set the `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_APP_ID`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, and `VITE_APPCHECK_SITE_KEY` values in the untracked `frontend/.env`. Use `VITE_APPCHECK_DEBUG=true` only for local debug builds. Vite variables are embedded at build time; rebuild after changing them. Run the frontend with `npm run dev`, run pure logic and mocked-model checks with `npm run test:hybrid`, and make a production bundle with `npm run build`.
+
+The Firebase AI Logic chatbot, App Check integration, and inference-mode toggle were built during the #BuildHybridAI hackathon submission period. The inventory dashboard, backend classifier, live inventory APIs, and existing chatbot answers predate this integration.
+
 ## Project Workflow
 
 The project is organized for phased development and validation. Each feature set is implemented, verified, and merged into the main branch once it passes the relevant build and runtime checks.
@@ -227,3 +247,13 @@ The project is organized for phased development and validation. Each feature set
 ## Notes
 
 The dashboard is intentionally designed to demonstrate both ideal safe behavior and risky unsafe states so the user can compare system behavior under concurrency pressure, deadlock risk, and scheduling stress in a controlled visual environment.
+
+## Live demo / Testing instructions
+
+- Live demo: `<LIVE_DEMO_URL>`
+- Judge username: `<JUDGE_USERNAME>`
+- Judge password: `<JUDGE_PASSWORD>`
+
+Replace these placeholders only when publishing the demo; never commit real
+credentials. See [the deployment guide](docs/DEPLOYMENT.md) for deployment,
+account setup, and API smoke-test instructions.

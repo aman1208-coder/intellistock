@@ -135,6 +135,8 @@ export interface ChatbotResponse {
   kind: string;
   items?: ChatbotItem[] | Record<string, unknown>;
   sources?: string[];
+  classifier_confidence?: number | null;
+  confidence_threshold?: number | null;
 }
 
 export interface ObservabilityStatus {

@@ -810,7 +810,7 @@ export default function Dashboard({ onLogout, username, role }: { onLogout: () =
         onRefresh={refreshAfterInventoryChange}
         onToast={pushToast}
       />
-      <Chatbot products={products} />
+      <Chatbot products={products} warehouses={warehouses} role={role} />
 
       <AnimatePresence>
         {toasts.length > 0 ? (

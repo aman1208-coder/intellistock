@@ -347,9 +347,12 @@ def answer_stock_query(db: Session, question: str) -> dict[str, Any]:
             "sources": ["db:products"],
         }
 
-    intent, _confidence = _classify_intent(normalized)
+    intent, confidence = _classify_intent(normalized)
     if intent is None:
         intent = _keyword_intent(normalized)
     if intent is None:
         intent = "out_of_scope"
-    return _grounded_intent(db, normalized, intent)
+    result = _grounded_intent(db, normalized, intent)
+    result["classifier_confidence"] = confidence
+    result["confidence_threshold"] = settings.chatbot_confidence_threshold
+    return result

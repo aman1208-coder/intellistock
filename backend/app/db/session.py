@@ -15,7 +15,14 @@ SQLITE_URL = "sqlite:///./intellistock.db"
 logger = logging.getLogger(__name__)
 
 
+def _normalize_database_url(database_url: str) -> str:
+    if database_url.startswith("postgres://"):
+        return "postgresql://" + database_url[len("postgres://"):]
+    return database_url
+
+
 def _create_engine(database_url: str) -> Engine:
+    database_url = _normalize_database_url(database_url)
     if database_url.startswith("postgresql://"):
         database_url = database_url.replace(
             "postgresql://", "postgresql+psycopg2://", 1
@@ -34,7 +41,7 @@ def _create_engine(database_url: str) -> Engine:
 
 
 def _get_engine() -> Engine:
-    database_url = settings.database_url
+    database_url = _normalize_database_url(settings.database_url)
     if not database_url.startswith(("postgresql://", "postgresql+")):
         return _create_engine(database_url)
 

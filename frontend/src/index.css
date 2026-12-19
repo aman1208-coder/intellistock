@@ -1112,6 +1112,33 @@ button.primary {
   overflow-wrap: anywhere;
 }
 
+.chat-bubble.error {
+  border-color: rgba(255, 115, 115, 0.45);
+  color: #ffd3d3;
+}
+
+.chat-mode-control {
+  display: grid;
+  gap: 6px;
+  color: var(--text-soft);
+  font-size: 0.82rem;
+}
+
+.chat-mode-control select {
+  background: rgba(14, 20, 33, 0.9);
+  border: 1px solid rgba(177, 206, 255, 0.16);
+  color: #edf5ff;
+  border-radius: 10px;
+  padding: 8px 10px;
+}
+
+.chat-ai-note {
+  margin: -8px 0 0;
+  color: var(--text-soft);
+  font-size: 0.72rem;
+  line-height: 1.4;
+}
+
 .chat-input-row {
   display: flex;
   gap: 10px;

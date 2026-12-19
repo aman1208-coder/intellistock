@@ -12,6 +12,8 @@ class ChatbotResponse(BaseModel):
     kind: str
     items: Any
     sources: list[str] = Field(default_factory=list)
+    classifier_confidence: float | None = None
+    confidence_threshold: float | None = None
 
 
 class RecommendationItem(BaseModel):
